@@ -253,3 +253,80 @@ describe("session client ↔ server seam (real buildServer)", () => {
     }
   }, 20_000);
 });
+
+describe("client-side timeout racing a late server response (#909)", () => {
+  // http-backend has no timer of its own: callers bound a request by injecting
+  // a fetch that gives up client-side. Model that here — the client times out
+  // first, then the server's response lands a moment later.
+  function timingOutFetch() {
+    let lateResponse!: (res: Response) => void;
+    const serverDone = new Promise<Response>((resolve) => {
+      lateResponse = resolve;
+    });
+    const fetchImpl = vi.fn(async () => {
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new DOMException("timed out", "TimeoutError")), 10),
+      );
+      return Promise.race([serverDone, timeout]);
+    });
+    return { fetchImpl: fetchImpl as unknown as typeof fetch, lateResponse, calls: fetchImpl };
+  }
+
+  it("rejects once with the timeout and ignores the response that arrives afterwards", async () => {
+    const { fetchImpl, lateResponse } = timingOutFetch();
+    const backend = createHttpWalletBackend("http://api.test", fetchImpl);
+
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const attempt = backend.submitTransaction({ signedXdr: "xdr", network: "testnet" });
+      await expect(attempt).rejects.toMatchObject({ name: "TimeoutError" });
+
+      // The server finishes after the client already gave up.
+      lateResponse(jsonResponse(200, { hash: "late-hash" }));
+      await new Promise((r) => setTimeout(r, 20));
+
+      // The settled promise stays rejected: it never flips to the late value,
+      // and nothing is left dangling as an unhandled rejection.
+      await expect(attempt).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("does not surface a late error response as a second failure", async () => {
+    const { fetchImpl, lateResponse } = timingOutFetch();
+    const backend = createHttpWalletBackend("http://api.test", fetchImpl);
+
+    const attempt = backend.lookupContractId({ keyId: "k1", network: "testnet" });
+    await expect(attempt).rejects.toMatchObject({ name: "TimeoutError" });
+    // Not a WalletApiError: the late 500 must not be mapped onto this request.
+    await expect(attempt).rejects.not.toBeInstanceOf(WalletApiError);
+
+    lateResponse(jsonResponse(500, { error: "boom" }));
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  it("a later request is unaffected by the earlier request's late response", async () => {
+    const first = timingOutFetch();
+    const fetchImpl = vi
+      .fn()
+      .mockImplementationOnce(first.fetchImpl)
+      .mockResolvedValueOnce(jsonResponse(200, { hash: "fresh-hash" }));
+    const backend = createHttpWalletBackend(
+      "http://api.test",
+      fetchImpl as unknown as typeof fetch,
+    );
+
+    await expect(
+      backend.submitTransaction({ signedXdr: "xdr-1", network: "testnet" }),
+    ).rejects.toMatchObject({ name: "TimeoutError" });
+
+    first.lateResponse(jsonResponse(200, { hash: "stale-hash" }));
+
+    const second = await backend.submitTransaction({ signedXdr: "xdr-2", network: "testnet" });
+    expect(second).toEqual({ hash: "fresh-hash" });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
