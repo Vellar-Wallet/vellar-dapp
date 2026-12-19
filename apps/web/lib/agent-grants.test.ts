@@ -228,3 +228,26 @@ describe("describeAgentTrust — honesty bar", () => {
     expect(override).toMatch(/"testing"/);
   });
 });
+
+describe("buildAgentGrants — balance drop after mint (#939)", () => {
+  it("leaves the minted grant unchanged and rejects only a new mint of the same budget", () => {
+    const atMint = {
+      budgets: { [USDC]: [BUDGET_USDC] },
+      budgetAmounts: { [USDC]: "500" },
+      spendableBalances: { [USDC]: "500" },
+      verification: { mode: "verified-only" as const, verifiedOnlyPolicy: VERIFIED },
+    };
+    const minted = buildAgentGrants(atMint);
+    const snapshot = structuredClone(minted);
+
+    // An unrelated spend later takes the balance below the minted budget.
+    atMint.spendableBalances[USDC] = "100";
+
+    // The grant records policies, not amounts or balances, so it does not change.
+    expect(minted).toEqual(snapshot);
+    expect(minted.grants).toEqual([{ token: USDC, policies: [BUDGET_USDC, VERIFIED] }]);
+    expect(() => buildAgentGrants(atMint)).toThrow(
+      /exceeds the wallet's current spendable balance \(100 base units\)/,
+    );
+  });
+});
