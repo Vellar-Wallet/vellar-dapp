@@ -394,3 +394,33 @@ describe("runMint", () => {
     expect(events.reduce(mintReducer, initialMintState)).toMatchObject({ message: "redacted" });
   });
 });
+
+describe("runMint with a far-future expiry (#940)", () => {
+  it("shows the requested expiry unaltered before the passkey prompt and reports a later rejection", async () => {
+    const expiresAtSeconds = 4_102_444_800; // 2100-01-01T00:00:00Z
+    const { e, order } = effects({
+      addAgentKey: vi.fn(async () => {
+        throw new Error("Error(Contract, #1)");
+      }),
+    });
+    const events: MintEvent[] = [];
+    await runMint(
+      { ...config, expiresAtSeconds },
+      { effects: e, wallet: "CWALLET", dispatch: (ev) => events.push(ev) },
+    );
+
+    expect(e.confirmDetails).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expiryLabel: new Date(expiresAtSeconds * 1000).toLocaleString(),
+      }),
+    );
+    expect(order.indexOf("confirmDetails")).toBeLessThan(order.indexOf("attach"));
+    expect(e.addAgentKey).toHaveBeenCalledWith(expect.objectContaining({ expiresAtSeconds }));
+    expect(events.reduce(mintReducer, initialMintState)).toMatchObject({
+      step: "error",
+      stage: "adding-signer",
+      message: "Error(Contract, #1)",
+      signerMayExist: false,
+    });
+  });
+});
