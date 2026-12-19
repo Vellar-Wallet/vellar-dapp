@@ -276,4 +276,38 @@ test.describe("inspect and close account (mocked gateway + Horizon) @ci", () => 
     // that it went through the merge step).
     await expect(page.getByText(/Account closed/i)).toBeVisible();
   });
+
+  // #473 audit follow-up: the three tests above only exercise the happy
+  // path. This covers the failure path the issue's acceptance criteria
+  // requires: a plan-stage backend error must surface to the user as a
+  // real, readable message rather than a silent hang or a generic crash.
+  // `LifecycleApiError` (apps/web/lib/lifecycle.ts) carries the server's
+  // own message through unchanged, so the mock's error message is the exact
+  // string this assertion checks for.
+  test("plan stage: a backend error surfaces to the user, not a silent hang", async ({ page }) => {
+    await page.route("**/lifecycle/**", async (route) => {
+      const url = route.request().url();
+      if (url.endsWith("/lifecycle/plan")) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "Horizon is temporarily unavailable" }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto("/cleanup");
+    await page.getByPlaceholder("G...", { exact: true }).fill(OLD_ACCOUNT);
+    await page.getByPlaceholder(/classic account, not your smart wallet/).fill(DESTINATION);
+    await page.getByRole("button", { name: "Inspect account" }).click();
+
+    // The real server-side error message reaches the user...
+    await expect(page.getByText("Horizon is temporarily unavailable")).toBeVisible();
+    // ...and the wizard stays at the input stage rather than advancing on a
+    // failed inspection or getting stuck on a spinner.
+    await expect(page.getByRole("button", { name: "Inspect account" })).toBeEnabled();
+    await expect(page.getByText("Cleanup plan")).not.toBeVisible();
+  });
 });

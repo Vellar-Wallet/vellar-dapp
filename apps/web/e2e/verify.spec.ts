@@ -134,4 +134,41 @@ test.describe("verify contract source (mocked gateway) @ci", () => {
       buildFlags: ["--release"],
     });
   });
+
+  // #472 audit follow-up: the three tests above only exercise the happy
+  // path. This covers the failure path the issue's acceptance criteria
+  // requires: a rejected submission must surface the server's own message
+  // (VerificationApiError.message, see app/verify/page.tsx) rather than a
+  // generic crash or a silently-ignored failure.
+  test("submit: a rejected submission surfaces the server's error, not a silent failure", async ({
+    page,
+  }) => {
+    await page.route("**/verification/submit", async (route) => {
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: "A verification for this commit is already in progress",
+        }),
+      });
+    });
+
+    await page.goto("/verify");
+    await page.getByRole("tab", { name: "Submit for verification" }).click();
+
+    await page.getByLabel("Contract address").fill(CONTRACT);
+    await page.getByLabel("Repository URL").fill("https://github.com/example/contract");
+    await page.getByLabel("Commit hash").fill("a1b2c3d");
+    await page.getByLabel("Toolchain version").fill("1.94.0");
+    await page.getByLabel(/Build flags/i).fill("--release");
+
+    await page.getByRole("button", { name: "Submit for verification" }).click();
+
+    await expect(
+      page.getByText("A verification for this commit is already in progress"),
+    ).toBeVisible();
+    await expect(page.getByText("Submission received")).not.toBeVisible();
+    // The form is still usable — not stuck mid-submit.
+    await expect(page.getByRole("button", { name: "Submit for verification" })).toBeEnabled();
+  });
 });
