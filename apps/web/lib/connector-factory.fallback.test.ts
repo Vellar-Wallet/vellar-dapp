@@ -264,3 +264,35 @@ describe("the runtime failure path also stays a single message", () => {
     expect(first.message).not.toContain("second failure");
   });
 });
+
+describe("unrelated error types on successive connection attempts (#937)", () => {
+  it("reports each failure on its own, never concatenated with the other", async () => {
+    const inner = {
+      connectWallet: vi.fn().mockRejectedValue(new TypeError("passkey provider is not installed")),
+      createWallet: vi
+        .fn()
+        .mockRejectedValue(
+          Object.assign(new Error("network request timed out"), { name: "TimeoutError" }),
+        ),
+    };
+    connectorFactory.mockReturnValue(inner);
+    const { getWalletRuntime } = await load();
+    const runtime = await getWalletRuntime();
+
+    const connect = await failure(runtime.connector.connectWallet("testnet"));
+    const create = await failure(runtime.connector.createWallet({ userName: "ada" } as never));
+
+    for (const error of [connect, create]) {
+      expect(error).toMatchObject({
+        name: "ConnectorInitError",
+        code: "NO_FALLBACK",
+        preferredConnector: "passkey-kit",
+      });
+      expect(count(error.message, "No fallback connector available")).toBe(1);
+    }
+    expect(connect.message).toContain("passkey provider is not installed");
+    expect(connect.message).not.toContain("timed out");
+    expect(create.message).toContain("network request timed out");
+    expect(create.message).not.toContain("not installed");
+  });
+});
