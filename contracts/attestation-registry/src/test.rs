@@ -876,3 +876,22 @@ fn revoked_contract_can_be_reattested_while_never_written_stays_absent() {
     assert!(!f.registry.is_verified(&never_written));
     assert_eq!(f.registry.attestation(&never_written), None);
 }
+
+#[test]
+fn reads_by_a_re_parsed_strkey_find_the_written_attestation() {
+    let f = setup();
+    let written = Address::generate(&f.env);
+    f.env.mock_all_auths();
+    f.registry
+        .upsert(&written, &wasm_hash(&f.env, 0x07), &1000);
+
+    // The registry keys on `Address`, not on the text it was parsed from, so an
+    // id that round-trips through its strkey form resolves to the same entry.
+    let re_parsed = Address::from_string(&written.to_string());
+
+    assert!(f.registry.is_verified(&re_parsed));
+    assert_eq!(
+        f.registry.attestation(&re_parsed).map(|a| a.wasm_hash),
+        Some(wasm_hash(&f.env, 0x07))
+    );
+}
