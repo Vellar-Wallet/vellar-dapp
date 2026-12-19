@@ -11,16 +11,37 @@ export interface CleanupStep {
   hash: string;
 }
 
+export const ACCOUNT_NOT_FOUND_CODE = "account_not_found";
+
 export class LifecycleApiError extends Error {
   readonly status: number;
   readonly plan?: CleanupPlan;
+  readonly code?: string;
 
-  constructor(message: string, status: number, plan?: CleanupPlan) {
+  constructor(message: string, status: number, plan?: CleanupPlan, code?: string) {
     super(message);
     this.name = "LifecycleApiError";
     this.status = status;
     this.plan = plan;
+    this.code = code;
   }
+}
+
+/**
+ * The account no longer exists by the time the request reaches the backend
+ * (for example, another wallet merged it away moments earlier). Kept distinct
+ * from a blocked plan or any other 4xx/5xx cleanup failure so the wizard can
+ * show a clear account-not-found state.
+ */
+export class AccountNotFoundError extends LifecycleApiError {
+  constructor(message = "Account not found. It may already have been merged away.") {
+    super(message, 404, undefined, ACCOUNT_NOT_FOUND_CODE);
+    this.name = "AccountNotFoundError";
+  }
+}
+
+export function isAccountNotFoundError(error: unknown): error is AccountNotFoundError {
+  return error instanceof AccountNotFoundError;
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
@@ -35,10 +56,14 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     plan?: CleanupPlan;
   };
   if (!res.ok) {
+    if (res.status === 404 && payload.error === ACCOUNT_NOT_FOUND_CODE) {
+      throw new AccountNotFoundError();
+    }
     throw new LifecycleApiError(
       payload.message ?? payload.error ?? `Request failed (${res.status})`,
       res.status,
       payload.plan,
+      payload.error,
     );
   }
   return payload as T;
