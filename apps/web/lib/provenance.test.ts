@@ -170,3 +170,33 @@ describe("isProvenanceRejection", () => {
     expect(isProvenanceRejection(new Error("network"))).toBe(false);
   });
 });
+
+describe("provenance across three or more verification cycles (#938)", () => {
+  it("reflects only the current record, with nothing carried over from earlier cycles", async () => {
+    let record = { verifiedHash: "wasm_v1", onChainHash: "wasm_v1" };
+    const current = { getStatus: async () => ({ status: "verified" as const, ...record }) };
+    const assess = () => assessProvenance({ contractId: "C1" }, current);
+    const verified = { level: "verified", contractId: "C1", status: "verified" };
+    const stale = { level: "stale", contractId: "C1", status: "verified" };
+
+    expect(await assess()).toEqual(verified);
+
+    for (const [previous, next] of [
+      ["wasm_v1", "wasm_v2"],
+      ["wasm_v2", "wasm_v3"],
+      ["wasm_v3", "wasm_v4"],
+    ] as const) {
+      // Upgraded on-chain: the earlier verification is superseded.
+      record = { verifiedHash: previous, onChainHash: next };
+      const superseded = await assess();
+      expect(superseded).toEqual(stale);
+      expect(shouldWarn({ mode: "warn" }, superseded)).toBe(true);
+
+      // Re-verified: the history of superseded records leaves no trace.
+      record = { verifiedHash: next, onChainHash: next };
+      const reverified = await assess();
+      expect(reverified).toEqual(verified);
+      expect(shouldWarn({ mode: "warn" }, reverified)).toBe(false);
+    }
+  });
+});
