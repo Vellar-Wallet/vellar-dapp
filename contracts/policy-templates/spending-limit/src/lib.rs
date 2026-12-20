@@ -137,11 +137,17 @@ pub enum PolicyError {
     TooManyContexts = 9,
 }
 
-/// Bounds on the configurable window. A non-positive allowance or a zero
-/// window would make the policy either useless or a division-free footgun, so
-/// both are rejected at construction. The window ceiling (365 days) is a
-/// sanity guard — a "rolling window" longer than a year is almost certainly a
-/// units mistake (e.g. passing milliseconds).
+/// Bounds on the configurable values. `MIN_ALLOWANCE` applies to per-token
+/// single-transfer caps: a zero/negative cap there would authorize nothing
+/// and is treated as a misconfiguration (freeze via the cumulative limit
+/// instead). The cumulative `daily_limit` itself MAY be zero — a deliberate
+/// freeze (#964): every transfer amount is strictly positive, so
+/// `spent + total > 0` always exceeds a zero cap and `policy__` rejects each
+/// spend deterministically through the ordinary over-limit path, never via a
+/// zero-is-falsy special case. A zero window would still be a footgun, and
+/// the window ceiling (365 days) is a sanity guard — a "rolling window"
+/// longer than a year is almost certainly a units mistake (e.g. passing
+/// milliseconds).
 const MIN_ALLOWANCE: i128 = 1;
 const MIN_WINDOW_SECONDS: u64 = 1;
 const MAX_WINDOW_SECONDS: u64 = 60 * 60 * 24 * 365;
@@ -244,7 +250,9 @@ impl Contract {
         window_seconds: u64,
         rules: SafetyRules,
     ) {
-        if daily_limit < MIN_ALLOWANCE {
+        // #964: only a NEGATIVE limit is nonsense. Zero is a valid freeze —
+        // see the MIN_ALLOWANCE comment above.
+        if daily_limit < 0 {
             panic_with_error!(&env, PolicyError::InvalidConfig);
         }
         if window_seconds < MIN_WINDOW_SECONDS || window_seconds > MAX_WINDOW_SECONDS {

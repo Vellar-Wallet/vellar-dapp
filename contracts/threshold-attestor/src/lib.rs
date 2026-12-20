@@ -164,6 +164,8 @@ impl CustomAccountInterface for Contract {
 
         let mut last_index: Option<u32> = None;
         let mut valid_count: u32 = 0;
+        // #966: signature BYTES already seen under an earlier signer slot.
+        let mut seen_signatures = Vec::<BytesN<64>>::new(&env);
 
         for sig in signatures.signatures.iter() {
             // Ensure strictly ascending indices to prevent duplicate signers
@@ -176,6 +178,18 @@ impl CustomAccountInterface for Contract {
                 return Err(ThresholdError::InvalidSignerIndex);
             }
             last_index = Some(sig.signer_index);
+
+            // Byte-identical signature bytes replayed under a DIFFERENT
+            // signer slot can never be a second real approval: the configured
+            // signer keys are distinct (DuplicateSigner is rejected at config
+            // time), so the same 64 bytes verify for at most the one key that
+            // produced them. Skip the replay instead of letting its doomed
+            // verify panic the whole auth — it simply does not count toward
+            // the threshold.
+            if seen_signatures.contains(&sig.signature) {
+                continue;
+            }
+            seen_signatures.push_back(sig.signature.clone());
 
             let pk = signers.get(sig.signer_index).unwrap();
             // ed25519_verify verifies or panics if invalid

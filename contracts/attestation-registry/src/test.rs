@@ -210,6 +210,58 @@ fn revoke_kills_attestation_immediately_and_is_idempotent() {
     assert!(!f.registry.is_verified(&contract));
 }
 
+// ----- #965: double revocation -----
+//
+// `revoke` is idempotent by design: the second call on an already-revoked
+// attestation must be a safe no-op — no panic, no resurrected or altered
+// record, and no revocation metadata reset. The registry stores no separate
+// "revoked at" timestamp (revocation IS the record's removal), so what is
+// pinned here is that every view stays absent after the repeat call and a
+// later `upsert` writes clean, uncorrupted metadata.
+
+#[test]
+fn double_revocation_is_a_safe_noop_that_preserves_state() {
+    let f = setup();
+    let contract = Address::generate(&f.env);
+    let now = f.env.ledger().sequence();
+
+    assert!(upsert_as(
+        &f,
+        &f.attestor,
+        &contract,
+        &wasm_hash(&f.env, 0x01),
+        now + 1000
+    ));
+    assert!(f.registry.is_verified(&contract));
+
+    f.env.mock_all_auths();
+    f.registry.revoke(&contract);
+    // Second revoke on the already-revoked attestation: safe no-op.
+    f.registry.revoke(&contract);
+
+    // Nothing was resurrected or partially rewritten.
+    assert_eq!(f.registry.attestation(&contract), None);
+    assert!(!f.registry.is_verified(&contract));
+    assert_eq!(f.registry.publisher_of(&contract), None);
+
+    // A subsequent attestation writes fresh, correct metadata — the double
+    // revoke left nothing behind that could corrupt or pre-seed the record.
+    let later = now + 10;
+    f.env.ledger().with_mut(|l| l.sequence_number = later);
+    assert!(upsert_as(
+        &f,
+        &f.attestor,
+        &contract,
+        &wasm_hash(&f.env, 0x02),
+        later + 500
+    ));
+    let record = f.registry.attestation(&contract).unwrap();
+    assert_eq!(record.wasm_hash, wasm_hash(&f.env, 0x02));
+    assert_eq!(record.attested_ledger, later);
+    assert_eq!(record.expires_ledger, later + 500);
+    assert!(f.registry.is_verified(&contract));
+}
+
 #[test]
 fn non_attestor_cannot_revoke() {
     let f = setup();
