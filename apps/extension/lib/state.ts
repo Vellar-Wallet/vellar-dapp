@@ -59,6 +59,32 @@ export class PairedOriginLimitError extends Error {
   }
 }
 
+// #955: every mutator below is a load → transform → save read-modify-write.
+// Two calls fired back-to-back (e.g. a fast re-pair flow) would otherwise
+// interleave: both load the same pre-write state, and whichever `set` resolves
+// LAST wins — which can be the FIRST call, leaving storage reflecting a
+// partial interleaving of both writes. Serializing each store's mutations on
+// a promise tail makes the second call's load observe the first call's
+// committed state, so the persisted result always matches the last call
+// deterministically. The WeakMap keys on the store object, so distinct
+// KeyValueStore instances (real vs. test) never share a queue.
+const mutationTails = new WeakMap<KeyValueStore, Promise<unknown>>();
+
+function enqueueMutation<T>(kv: KeyValueStore, fn: () => Promise<T>): Promise<T> {
+  const prior = mutationTails.get(kv) ?? Promise.resolve();
+  const run = prior.then(fn);
+  // The stored tail must never reject, or one failed mutation would wedge
+  // every later mutation behind it forever.
+  mutationTails.set(
+    kv,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return run;
+}
+
 /** Corrupt/legacy storage resolves to empty state, never a crash. */
 export async function loadState(kv: KeyValueStore): Promise<ExtensionState> {
   try {
@@ -75,14 +101,18 @@ async function saveState(kv: KeyValueStore, state: ExtensionState): Promise<void
 }
 
 export async function setPairedWallet(kv: KeyValueStore, wallet: PairedWallet): Promise<void> {
-  const state = await loadState(kv);
-  // Pairing a different wallet invalidates grants made for the previous one.
-  const grants = state.pairedWallet?.address === wallet.address ? state.grants : [];
-  await saveState(kv, { pairedWallet: wallet, grants });
+  return enqueueMutation(kv, async () => {
+    const state = await loadState(kv);
+    // Pairing a different wallet invalidates grants made for the previous one.
+    const grants = state.pairedWallet?.address === wallet.address ? state.grants : [];
+    await saveState(kv, { pairedWallet: wallet, grants });
+  });
 }
 
 export async function clearPairedWallet(kv: KeyValueStore): Promise<void> {
-  await saveState(kv, EMPTY_STATE);
+  return enqueueMutation(kv, async () => {
+    await saveState(kv, EMPTY_STATE);
+  });
 }
 
 /**
@@ -93,18 +123,20 @@ export async function clearPairedWallet(kv: KeyValueStore): Promise<void> {
  * exactly reaching the limit on the last allowed new origin still succeeds.
  */
 export async function addGrant(kv: KeyValueStore, grant: PermissionGrant): Promise<void> {
-  const state = await loadState(kv);
-  const isNewOrigin = !state.grants.some((g) => g.origin === grant.origin);
-  if (isNewOrigin) {
-    const distinctOrigins = new Set(state.grants.map((g) => g.origin));
-    if (distinctOrigins.size >= MAX_PAIRED_ORIGINS) {
-      throw new PairedOriginLimitError(MAX_PAIRED_ORIGINS);
+  return enqueueMutation(kv, async () => {
+    const state = await loadState(kv);
+    const isNewOrigin = !state.grants.some((g) => g.origin === grant.origin);
+    if (isNewOrigin) {
+      const distinctOrigins = new Set(state.grants.map((g) => g.origin));
+      if (distinctOrigins.size >= MAX_PAIRED_ORIGINS) {
+        throw new PairedOriginLimitError(MAX_PAIRED_ORIGINS);
+      }
     }
-  }
-  const grants = state.grants.filter(
-    (g) => !(g.origin === grant.origin && g.network === grant.network),
-  );
-  await saveState(kv, { ...state, grants: [...grants, grant] });
+    const grants = state.grants.filter(
+      (g) => !(g.origin === grant.origin && g.network === grant.network),
+    );
+    await saveState(kv, { ...state, grants: [...grants, grant] });
+  });
 }
 
 /** Revokes the grant for origin+network; false when nothing was granted. */
@@ -113,9 +145,11 @@ export async function revokeGrant(
   origin: string,
   network: string,
 ): Promise<boolean> {
-  const state = await loadState(kv);
-  const grants = state.grants.filter((g) => !(g.origin === origin && g.network === network));
-  if (grants.length === state.grants.length) return false;
-  await saveState(kv, { ...state, grants });
-  return true;
+  return enqueueMutation(kv, async () => {
+    const state = await loadState(kv);
+    const grants = state.grants.filter((g) => !(g.origin === origin && g.network === network));
+    if (grants.length === state.grants.length) return false;
+    await saveState(kv, { ...state, grants });
+    return true;
+  });
 }

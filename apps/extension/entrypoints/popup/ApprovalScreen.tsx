@@ -45,6 +45,19 @@ export function monogram(origin: string): string {
   return (bare.match(/[a-z0-9]/i)?.[0] ?? "?").toUpperCase();
 }
 
+/** #954: best-effort favicon for trust context. Returns null for origins that
+ * aren't http(s) (or can't be parsed) — the monogram is the fallback either
+ * way, including when the image itself fails to load (404/CORS/timeout). */
+function faviconUrl(origin: string): string | null {
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return `${url.protocol}//${url.host}/favicon.ico`;
+  } catch {
+    return null;
+  }
+}
+
 interface RequestCopy {
   title: string;
   ask: string;
@@ -212,13 +225,19 @@ export function ApprovalScreen({
   onResolved: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [faviconFailed, setFaviconFailed] = useState(false);
   const { host, secure } = parseOrigin(approval.origin);
   const isSign = SIGN_METHODS.has(approval.request.method);
   const copy = describeRequest(approval.request);
   const summary = useTxSummary(approval);
+  const favicon = faviconUrl(approval.origin);
 
-  // A new approval in the queue must not inherit the previous one's busy lock.
-  useEffect(() => setBusy(false), [approval.id]);
+  // A new approval in the queue must not inherit the previous one's busy lock
+  // or favicon-failure state.
+  useEffect(() => {
+    setBusy(false);
+    setFaviconFailed(false);
+  }, [approval.id]);
 
   async function resolve(approved: boolean) {
     setBusy(true);
@@ -243,7 +262,16 @@ export function ApprovalScreen({
       <div className="frame-body">
         <section className={isSign ? "hero sign" : "hero"}>
           <div className="mono-mark" aria-hidden>
-            {monogram(approval.origin)}
+            {favicon && !faviconFailed ? (
+              <img
+                className="favicon"
+                src={favicon}
+                alt=""
+                onError={() => setFaviconFailed(true)}
+              />
+            ) : (
+              monogram(approval.origin)
+            )}
           </div>
           <p className="host">{host}</p>
           <p className="full-origin">{approval.origin}</p>

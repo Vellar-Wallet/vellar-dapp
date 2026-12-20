@@ -5,13 +5,14 @@ import { useEffect, useState } from "react";
 import {
   detectPasskeySupport,
   environmentFromWindow,
+  isPasskeyTimeout,
   isUserCancellation,
   type PasskeySupport,
 } from "@vellar/passkey";
 import type { PasskeyEnvironment } from "@vellar/passkey";
 import { LpActionButton } from "@/app/landing/ui";
 import { walletConfig } from "@/lib/config";
-import { passkeyCause, walletErrorMessage } from "@/lib/messages";
+import { PASSKEY_TIMEOUT_MESSAGE, passkeyCause, walletErrorMessage } from "@/lib/messages";
 import { useWalletActions } from "@/lib/wallet-context";
 import { getAnalyticsTracker, walletCreationEvents, walletSignInEvents } from "@/lib/analytics";
 
@@ -75,14 +76,19 @@ export function OnboardingActions({
       await getAnalyticsTracker().flush();
       router.push("/dashboard");
     } catch (err) {
+      const cause = passkeyCause(err);
+      // #957: a WebAuthn timeout is a NotAllowedError like an explicit cancel,
+      // but it is NOT the user changing their mind — the prompt may never have
+      // been visible. Surface distinct guidance instead of staying silent.
+      const timedOut = isPasskeyTimeout(cause);
       // Changing your mind at the passkey prompt is not an error state.
-      if (isUserCancellation(passkeyCause(err))) {
+      if (!timedOut && isUserCancellation(cause)) {
         if (kind === "create") {
           walletCreationEvents.creationCancelled(context);
         }
         // Note: for sign-in, there's no explicit "cancelled" event (user may just be trying a different device)
       } else {
-        const failureReason = walletErrorMessage(err);
+        const failureReason = timedOut ? PASSKEY_TIMEOUT_MESSAGE : walletErrorMessage(err);
         if (kind === "create") {
           walletCreationEvents.creationFailed({ failureReason, step: "passkey" }, context);
         } else {

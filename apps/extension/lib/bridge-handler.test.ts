@@ -192,4 +192,77 @@ describe("handleBridgeMessageEvent", () => {
       payload: errorPayload("internal", "The Vellar extension is unavailable"),
     });
   });
+
+  // #956: a page may register its own window "message" listener BEFORE the
+  // content script injects its own. Both listeners observe the same events —
+  // the earlier listener must not be able to make the bridge mistake its
+  // traffic for the extension channel, and the bridge must keep filtering by
+  // same-window source + request-envelope shape regardless of listener order.
+  it("still filters forged traffic when the page registered its own message listener first (#956)", async () => {
+    const pageListener = vi.fn();
+    const sendRuntimeMessage = vi.fn();
+    const options = makeOptions({ sendRuntimeMessage });
+
+    // The page's earlier listener sees every event first; the bridge handler
+    // is invoked afterwards on the same event, exactly as two independent
+    // window listeners would be in production.
+    const dispatch = (data: unknown) => {
+      const event = { source: PAGE_WINDOW, data };
+      pageListener(event);
+      handleBridgeMessageEvent(event, options);
+    };
+
+    // A forged "response" posted by the page (or its own listener) must be
+    // ignored by the bridge even though the page listener observed it.
+    dispatch({
+      channel: "vela-provider",
+      kind: "response",
+      id: "page-forged",
+      payload: { method: "sign_transaction", result: { signedXdr: "forged" } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(pageListener).toHaveBeenCalledTimes(1);
+    expect(sendRuntimeMessage).not.toHaveBeenCalled();
+    expect(options.postedMessages).toHaveLength(0);
+
+    // A genuine request through the same dispatch path is still relayed, and
+    // only the real background reply is posted back — the page listener can
+    // observe it but cannot substitute its own.
+    const envelope = requestEnvelope("req-after-listener", {
+      method: "connect",
+      params: { network: "testnet" },
+    });
+    const reply = { method: "connect" as const, result: { address: "GABC", network: "testnet" } };
+    sendRuntimeMessage.mockResolvedValue(reply);
+
+    dispatch(envelope);
+    await vi.waitFor(() => expect(options.postedMessages).toHaveLength(1));
+
+    expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
+    expect(options.postedMessages[0]).toMatchObject({ id: "req-after-listener", payload: reply });
+    expect(pageListener).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores unrelated page-window messages that are not bridge request envelopes (#956)", async () => {
+    const sendRuntimeMessage = vi.fn();
+    const options = makeOptions({ sendRuntimeMessage });
+
+    // Ordinary page traffic sharing the window (analytics beacons, framework
+    // messages, the page's own protocol) must never reach the background.
+    for (const data of [
+      { type: "analytics", event: "pageview" },
+      "a plain string",
+      42,
+      null,
+      { channel: "vela-provider", kind: "request" }, // right channel, no valid envelope
+      { channel: "vela-provider", kind: "response", id: "x", payload: {} },
+    ]) {
+      handleBridgeMessageEvent({ source: PAGE_WINDOW, data }, options);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sendRuntimeMessage).not.toHaveBeenCalled();
+    expect(options.postedMessages).toHaveLength(0);
+  });
 });

@@ -88,6 +88,27 @@ describe("OnboardingActions", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("shows distinct guidance when the passkey prompt times out instead of cancelling (#957)", async () => {
+    // Same NotAllowedError name as an explicit cancel, but the message reports
+    // a ceremony timeout — the prompt may never have been visible, so the UI
+    // must surface an alert rather than staying silent like a user cancel.
+    const timeout = new Error("The operation either timed out or was not allowed.");
+    timeout.name = "NotAllowedError";
+    const connector = fakeConnector({ createWallet: vi.fn().mockRejectedValue(timeout) });
+    renderActions(connector);
+
+    fireEvent.click(screen.getByRole("button", { name: "Create wallet" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/timed out/i);
+    expect(push).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Create wallet" }).disabled,
+      ).toBe(false),
+    );
+  });
+
   it("covers passkey creation cancellation followed immediately by a successful retry", async () => {
     const cancel = new Error("dismissed");
     cancel.name = "NotAllowedError";

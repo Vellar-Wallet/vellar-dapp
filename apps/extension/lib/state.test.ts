@@ -144,6 +144,48 @@ describe("pairing", () => {
     expect((await loadState(kv)).pairedWallet?.webAppOrigin).toBeUndefined();
   });
 
+  it("two rapid setPairedWallet calls with different addresses end in the SECOND call's state (#955)", async () => {
+    // The first call's storage write is held open so both calls are
+    // in-flight simultaneously — the interleaving a fast re-pair flow can
+    // produce. Mutations are serialized per store, so the second call's
+    // load→save runs only after the first commits, and the persisted wallet
+    // is deterministically the second call's, never a partial interleaving.
+    const map = new Map<string, unknown>();
+    let setCalls = 0;
+    let releaseFirstSet: (() => void) | undefined;
+    const kv: KeyValueStore = {
+      get: async (key) => map.get(key),
+      set: async (key, value) => {
+        setCalls += 1;
+        if (setCalls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstSet = resolve;
+          });
+        }
+        map.set(key, value);
+      },
+    };
+
+    const walletA = {
+      address: "CABC",
+      network: "testnet" as const,
+      rpcUrl: "https://rpc.test",
+      keyId: "key-1",
+      walletWasmHash: "ab".repeat(32),
+    };
+    const walletB = { ...walletA, address: "COTHER" };
+
+    const first = setPairedWallet(kv, walletA);
+    const second = setPairedWallet(kv, walletB);
+    // Let the first call reach its (blocked) storage write before releasing it.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseFirstSet?.();
+    await Promise.all([first, second]);
+
+    const state = await loadState(kv);
+    expect(state.pairedWallet?.address).toBe("COTHER");
+  });
+
   it("clearPairedWallet removes wallet and grants", async () => {
     const kv = memoryKv();
     await setPairedWallet(kv, {

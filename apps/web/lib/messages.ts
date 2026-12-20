@@ -16,6 +16,12 @@ const passkeyMessages: Record<PasskeyErrorCode, string> = {
   unknown: "Something went wrong with the passkey prompt. Try again.",
 };
 
+// #957: a WebAuthn ceremony timeout is NOT a user cancel — the prompt may
+// never have become visible. Distinct copy so onboarding doesn't stay silent
+// or imply the user deliberately dismissed it.
+export const PASSKEY_TIMEOUT_MESSAGE =
+  "The passkey prompt timed out before it was answered — the authenticator window may not have appeared. Check for a system prompt and try again.";
+
 // passkey-kit PasskeyKitErrorCode values (numeric; the enum itself is
 // browser-only, so it isn't imported here).
 const KIT_WALLET_NOT_FOUND = 2003;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUserCancellation, normalizePasskeyError, PasskeyError, toPasskeyError, PASSKEY_ERROR_MESSAGES } from "./errors";
+import { isPasskeyTimeout, isUserCancellation, normalizePasskeyError, PasskeyError, toPasskeyError, PASSKEY_ERROR_MESSAGES } from "./errors";
 
 function domException(name: string, message = "webauthn failed") {
   const err = new Error(message);
@@ -93,5 +93,55 @@ describe("toPasskeyError (issue #551)", () => {
     const result = toPasskeyError(new Error("weird"), true);
     expect(result.code).toBe("unknown");
     expect(result.message).toBe("Passkey operation failed.");
+  });
+});
+
+// #957: WebAuthn ceremony timeouts reject with NotAllowedError — the same
+// name as an explicit user cancel — but onboarding must tell them apart.
+describe("isPasskeyTimeout", () => {
+  function notAllowed(message: string) {
+    const err = new Error(message);
+    err.name = "NotAllowedError";
+    return err;
+  }
+
+  it("is true for a NotAllowedError whose message reports a timeout", () => {
+    expect(isPasskeyTimeout(notAllowed("The operation timed out."))).toBe(true);
+    expect(
+      isPasskeyTimeout(notAllowed("The operation either timed out or was not allowed.")),
+    ).toBe(true);
+    expect(isPasskeyTimeout(notAllowed("Request timed out after 60000ms"))).toBe(true);
+  });
+
+  it("is false for an explicit user cancellation (NotAllowedError, no timeout wording)", () => {
+    expect(isPasskeyTimeout(notAllowed("The user cancelled the request."))).toBe(false);
+    expect(isPasskeyTimeout(notAllowed("The operation was aborted."))).toBe(false);
+  });
+
+  it("is false for non-NotAllowedError failures even with timeout wording", () => {
+    const err = new Error("request timeout");
+    err.name = "AbortError";
+    expect(isPasskeyTimeout(err)).toBe(false);
+    expect(isPasskeyTimeout(new Error("timed out"))).toBe(false);
+  });
+
+  it("detects the timeout through one level of error wrapping (PasskeyError / kit cause)", () => {
+    // passkey-kit wraps the browser's WebAuthnError as `cause`.
+    const outer = new Error("webauthn failed");
+    (outer as { cause?: unknown }).cause = notAllowed("The operation timed out.");
+    expect(isPasskeyTimeout(outer)).toBe(true);
+
+    const wrapped = new PasskeyError(
+      "cancelled",
+      "Passkey registration was cancelled.",
+      notAllowed("The operation timed out."),
+    );
+    expect(isPasskeyTimeout(wrapped)).toBe(true);
+  });
+
+  it("is false for non-error values", () => {
+    expect(isPasskeyTimeout(null)).toBe(false);
+    expect(isPasskeyTimeout("timed out")).toBe(false);
+    expect(isPasskeyTimeout(undefined)).toBe(false);
   });
 });

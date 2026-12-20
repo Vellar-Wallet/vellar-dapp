@@ -207,6 +207,12 @@ body,
   text-transform: uppercase;
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
 }
+.mono-mark .favicon {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .row {
   display: flex;
   align-items: center;

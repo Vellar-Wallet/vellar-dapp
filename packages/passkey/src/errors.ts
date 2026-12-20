@@ -46,6 +46,33 @@ export function isUserCancellation(err: unknown): boolean {
   return code === "cancelled" || code === "aborted";
 }
 
+// #957: a WebAuthn ceremony that times out rejects with the SAME
+// NotAllowedError name as an explicit user cancel, but the two deserve
+// different messaging — a cancel means "try again when you're ready", while
+// a timeout usually means the authenticator prompt never became visible or
+// the user was away. Browsers give timeout no dedicated DOMException name,
+// so we match the message text the major engines emit ("timed out" /
+// "timeout"). Only fires for NotAllowedError, and unwraps one level of
+// `cause` so a PasskeyError/wrapped error still detects.
+const TIMEOUT_PATTERN = /timed?\s*out/i;
+
+export function isPasskeyTimeout(err: unknown): boolean {
+  const candidates: unknown[] = [err];
+  if (typeof err === "object" && err !== null && "cause" in err) {
+    candidates.push((err as { cause?: unknown }).cause);
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate !== "object" || candidate === null) continue;
+    if ((candidate as { name?: unknown }).name !== "NotAllowedError") continue;
+    const message =
+      candidate instanceof Error
+        ? candidate.message
+        : String((candidate as { message?: unknown }).message ?? "");
+    if (TIMEOUT_PATTERN.test(message)) return true;
+  }
+  return false;
+}
+
 /** Default messages keyed by error code, so the two failure modes that both
  * surface as NotAllowedError (user-cancel vs no-authenticator) produce
  * distinct messages the UI can render. */
