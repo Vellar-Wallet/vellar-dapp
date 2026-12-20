@@ -37,6 +37,7 @@ import { assertDerivedContractId, DerivationMismatchError } from "./derivation";
 import { initCacheMetrics, type CacheOperation } from "./cache-metrics";
 import { NoOpCache } from "./cache";
 import { createMemoryInFlightTracker, type InFlightTracker } from "./in-flight";
+import { renewSession } from "./session-renewal";
 import { buildMergePlan, type MergeBalance } from "./merge-planner";
 
 // Wallet API (idea.md §11). No POST /wallet/sign: signing is client-side via
@@ -180,6 +181,12 @@ export interface WalletServiceDeps {
   };
   /** In-memory or persistent store for signer set versions for OCC guard (Issue #509). */
   signerVersions?: Map<string, number>;
+  /** Optional passkey-credential liveness check consulted when a session
+   * capability is renewed (session-renewal.ts). Returns true while the
+   * credential authenticating the session's account is still active; a revoked
+   * or unverifiable credential fails the renewal closed — the session is not
+   * extended. Unset = no revocation tracking wired (pre-existing behavior). */
+  credentialActive?: (contractId: string) => Promise<boolean>;
 }
 
 export function buildServer(deps: WalletServiceDeps): FastifyInstance {
@@ -241,10 +248,15 @@ export function buildServer(deps: WalletServiceDeps): FastifyInstance {
     const id = bearerSessionId(request);
     if (!id) return undefined;
     const at = now();
-    const session = await sessions.find(id, at);
-    if (!session) return undefined;
-    await sessions.touch(id, at, new Date(at.getTime() + SESSION_TTL_MS));
-    return session;
+    // renewSession re-checks the backing passkey credential (when wired) before
+    // sliding — a credential revoked mid-request fails the renewal closed
+    // (session-renewal.ts).
+    return renewSession(id, {
+      sessions,
+      credentialActive: deps.credentialActive,
+      now: () => at,
+      ttlMs: SESSION_TTL_MS,
+    });
   }
 
   app.post("/wallet/create", async (request, reply) => {

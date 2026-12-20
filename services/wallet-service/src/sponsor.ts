@@ -8,6 +8,11 @@ import {
 } from "@stellar/stellar-sdk";
 import { retryWithBackoff, type SpendBudget, type BudgetNetwork } from "@vellar/service-kit";
 import { SubmissionError, type TransactionSubmitter } from "./relayer";
+import { consumeSponsorBudget } from "./sponsor-budget";
+
+// consumeSponsorBudget lives in ./sponsor-budget (with the atomic in-memory
+// SpendBudget); re-exported here so existing importers keep working.
+export { consumeSponsorBudget };
 
 // Direct-RPC fee sponsorship (docs/decisions.md 2026-07-16 P27-V2 finding):
 // passkey-kit v0.14 signs address-bound V2 credentials (CAP-0071-02), which
@@ -81,31 +86,6 @@ export function enforceFeeCap(feeStroops: string, maxStroops: string): void {
     throw new SubmissionError(
       `Sponsor fee ${feeStroops} stroops exceeds the ${maxStroops}-stroop cap; refusing to sponsor.`,
       "sponsor_fee_too_high",
-    );
-  }
-}
-
-/** Consume the sponsor budget line for a fee, or throw
- * SubmissionError("sponsor_budget_exceeded"). No-op when no budget is wired.
- * FAILS CLOSED: a refusal OR an accounting error blocks the submission. Pure of
- * RPC so it is unit-testable. */
-export async function consumeSponsorBudget(
-  feeStroops: string,
-  budget: SpendBudget | undefined,
-  network: BudgetNetwork | undefined,
-): Promise<void> {
-  if (!budget || !network) return;
-  let allowed: boolean;
-  try {
-    const r = await budget.tryConsume({ line: "sponsor", network, stroops: BigInt(feeStroops) });
-    allowed = r.ok;
-  } catch {
-    allowed = false; // fail closed
-  }
-  if (!allowed) {
-    throw new SubmissionError(
-      "Sponsor spend budget reached; try again later.",
-      "sponsor_budget_exceeded",
     );
   }
 }
