@@ -618,3 +618,49 @@ fn uninstall_clears_state_once_removed() {
         .try_policy__(&fx.wallet, &signer_key(&fx), &transfer_ctx(&fx, 1));
     assert!(res.is_err());
 }
+
+// ----- #967: bound token "removed" from an off-chain allowed-tokens registry -----
+//
+// There is deliberately NO on-chain allowed-tokens registry this contract
+// consults: `config.token` is written once in `__constructor` and is
+// immutable, and `policy__` compares each context's contract address against
+// that stored address — nothing else. So if an integrator later drops the
+// token from whatever off-chain allowlist governs NEW deployments, an
+// already-deployed instance's behavior is fully defined and unchanged:
+// it keeps enforcing its existing limit for the bound token, and keeps
+// failing closed on every other token. The binding cannot be repointed, so
+// "removal" can never silently widen or retarget the budget.
+
+#[test]
+fn deployed_policy_keeps_enforcing_after_token_leaves_allowed_registry() {
+    let fx = setup(TEN_XLM, DAY, false);
+    install(&fx);
+
+    // Baseline spend of the bound token, within the limit.
+    fx.policy
+        .policy__(&fx.wallet, &signer_key(&fx), &transfer_ctx(&fx, 60_000_000));
+
+    // "Removal" is an off-chain registry event — nothing on-chain changes,
+    // so `config()` still reports the same immutable binding.
+    assert_eq!(fx.policy.config().token, fx.token);
+
+    // The existing limit still applies: cumulative spend continues to count.
+    fx.policy
+        .policy__(&fx.wallet, &signer_key(&fx), &transfer_ctx(&fx, 40_000_000));
+    let res = fx.policy.try_policy__(
+        &fx.wallet,
+        &signer_key(&fx),
+        &transfer_ctx(&fx, 1),
+    );
+    assert!(res.is_err()); // 100_000_001 > TEN_XLM — the cap did not move.
+
+    // Fail-closed token scoping is likewise unaffected: a transfer naming a
+    // different token contract is still rejected outright.
+    let other_token = Address::generate(&fx.env);
+    let res = fx.policy.try_policy__(
+        &fx.wallet,
+        &signer_key(&fx),
+        &transfer_ctx_for_token(&fx, &other_token, 1),
+    );
+    assert!(res.is_err());
+}
