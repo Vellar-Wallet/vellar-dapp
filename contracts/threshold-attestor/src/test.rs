@@ -547,3 +547,153 @@ fn test_threshold_of_one_any_single_signer_suffices() {
     });
     assert_eq!(res, Err(ThresholdError::InsufficientSignatures));
 }
+
+// ----- #966: byte-identical signature replay across signer slots -----
+//
+// The threshold counts DISTINCT approvals. Submitting the same 64 signature
+// bytes under two different signer_index slots — a client bug or a deliberate
+// attempt to satisfy M-of-N with one real signature — must not count the
+// replay toward the threshold. Signer keys are distinct (DuplicateSigner is
+// rejected at config time), so identical bytes can only ever verify for the
+// key that produced them; the contract now skips the duplicate outright
+// rather than letting its doomed verify panic the whole authorization.
+
+fn upsert_contexts(env: &Env) -> Vec<Context> {
+    Vec::from_array(
+        env,
+        [Context::Contract(ContractContext {
+            contract: Address::generate(env),
+            fn_name: symbol_short!("upsert"),
+            args: Vec::new(env),
+        })],
+    )
+}
+
+#[test]
+fn test_replayed_signature_bytes_under_two_slots_do_not_satisfy_threshold() {
+    let env = Env::default();
+    let (sk1, pk1) = generate_key(&env, 1);
+    let (_sk2, pk2) = generate_key(&env, 2);
+    let (_sk3, pk3) = generate_key(&env, 3);
+
+    let signers = Vec::from_array(&env, [pk1, pk2, pk3]);
+    let contract_id = env.register(Contract, (2u32, signers, None::<u32>));
+
+    let (hash_payload, payload_bytes) = create_payload_and_hash(&env, &[55u8; 32]);
+    // ONE real signature, submitted byte-identically under slots 0 and 1.
+    let sig1_bytes = sk1.sign(&payload_bytes).to_bytes();
+    let sig1 = BytesN::from_array(&env, &sig1_bytes);
+
+    let replayed = ThresholdSignatures {
+        signatures: Vec::from_array(
+            &env,
+            [
+                SignerSignature {
+                    signer_index: 0,
+                    signature: sig1.clone(),
+                },
+                SignerSignature {
+                    signer_index: 1, // different slot, SAME bytes
+                    signature: sig1,
+                },
+            ],
+        ),
+    };
+
+    let res = env.as_contract(&contract_id, || {
+        Contract::__check_auth(
+            env.clone(),
+            hash_payload,
+            replayed,
+            upsert_contexts(&env),
+        )
+    });
+
+    // The replay counts as nothing: one real approval < threshold 2.
+    assert_eq!(res, Err(ThresholdError::InsufficientSignatures));
+}
+
+#[test]
+fn test_replayed_signature_does_not_block_genuine_signatures_from_counting() {
+    let env = Env::default();
+    let (sk1, pk1) = generate_key(&env, 1);
+    let (_sk2, pk2) = generate_key(&env, 2);
+    let (sk3, pk3) = generate_key(&env, 3);
+
+    let signers = Vec::from_array(&env, [pk1, pk2, pk3]);
+    let contract_id = env.register(Contract, (2u32, signers, None::<u32>));
+
+    let (hash_payload, payload_bytes) = create_payload_and_hash(&env, &[66u8; 32]);
+    let sig1 = BytesN::from_array(&env, &sk1.sign(&payload_bytes).to_bytes());
+    let sig3 = BytesN::from_array(&env, &sk3.sign(&payload_bytes).to_bytes());
+
+    // sig1 submitted under slot 0, replayed byte-identically under slot 1,
+    // plus a genuine sig3 under slot 2. The two REAL approvals must still
+    // reach the threshold — the replay is skipped, not fatal.
+    let mixed = ThresholdSignatures {
+        signatures: Vec::from_array(
+            &env,
+            [
+                SignerSignature {
+                    signer_index: 0,
+                    signature: sig1.clone(),
+                },
+                SignerSignature {
+                    signer_index: 1,
+                    signature: sig1, // replay — skipped
+                },
+                SignerSignature {
+                    signer_index: 2,
+                    signature: sig3,
+                },
+            ],
+        ),
+    };
+
+    let res = env.as_contract(&contract_id, || {
+        Contract::__check_auth(env.clone(), hash_payload, mixed, upsert_contexts(&env))
+    });
+
+    assert_eq!(res, Ok(()));
+}
+
+#[test]
+fn test_replaying_one_signature_across_every_slot_still_fails() {
+    let env = Env::default();
+    let (sk1, pk1) = generate_key(&env, 1);
+    let (_sk2, pk2) = generate_key(&env, 2);
+    let (_sk3, pk3) = generate_key(&env, 3);
+
+    let signers = Vec::from_array(&env, [pk1, pk2, pk3]);
+    // Even a unanimous 3-of-3 threshold cannot be met by one signature.
+    let contract_id = env.register(Contract, (3u32, signers, None::<u32>));
+
+    let (hash_payload, payload_bytes) = create_payload_and_hash(&env, &[88u8; 32]);
+    let sig1 = BytesN::from_array(&env, &sk1.sign(&payload_bytes).to_bytes());
+
+    let everywhere = ThresholdSignatures {
+        signatures: Vec::from_array(
+            &env,
+            [
+                SignerSignature {
+                    signer_index: 0,
+                    signature: sig1.clone(),
+                },
+                SignerSignature {
+                    signer_index: 1,
+                    signature: sig1.clone(),
+                },
+                SignerSignature {
+                    signer_index: 2,
+                    signature: sig1,
+                },
+            ],
+        ),
+    };
+
+    let res = env.as_contract(&contract_id, || {
+        Contract::__check_auth(env.clone(), hash_payload, everywhere, upsert_contexts(&env))
+    });
+
+    assert_eq!(res, Err(ThresholdError::InsufficientSignatures));
+}

@@ -163,15 +163,54 @@ fn constructor_stores_config() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #4)")] // InvalidConfig
-fn constructor_rejects_zero_limit() {
-    setup(0, DAY, false);
+fn constructor_accepts_zero_limit_as_a_freeze() {
+    // #964: zero is a degenerate but VALID configuration — it must not be
+    // rejected as misconfigured, and it must not be treated as
+    // unconfigured/unlimited. `config()` proves the zero was stored verbatim.
+    let fx = setup(0, DAY, false);
+    assert_eq!(fx.policy.config().daily_limit, 0);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #4)")]
+#[should_panic(expected = "Error(Contract, #4)")] // InvalidConfig
 fn constructor_rejects_negative_limit() {
     setup(-1, DAY, false);
+}
+
+// ----- #964: a zero cumulative limit deterministically rejects every spend -----
+
+#[test]
+fn zero_limit_rejects_every_spend_attempt() {
+    let fx = setup(0, DAY, false);
+    install(&fx);
+
+    // The smallest possible spend (1 stroop) already exceeds a zero cap.
+    let res = fx.policy.try_policy__(
+        &fx.wallet,
+        &signer_key(&fx),
+        &transfer_ctx(&fx.env, &fx.wallet, 1),
+    );
+    assert_eq!(res, contract_err(PolicyError::NotAllowed));
+
+    // A large spend is rejected identically — no "unlimited" path exists.
+    let res = fx.policy.try_policy__(
+        &fx.wallet,
+        &signer_key(&fx),
+        &transfer_ctx(&fx.env, &fx.wallet, TEN_XLM),
+    );
+    assert_eq!(res, contract_err(PolicyError::NotAllowed));
+
+    // Window rollover changes nothing: a fresh window still has zero
+    // allowance, so the freeze persists rather than resetting to "no cap".
+    fx.env
+        .ledger()
+        .set_timestamp(fx.env.ledger().timestamp() + DAY);
+    let res = fx.policy.try_policy__(
+        &fx.wallet,
+        &signer_key(&fx),
+        &transfer_ctx(&fx.env, &fx.wallet, 1),
+    );
+    assert_eq!(res, contract_err(PolicyError::NotAllowed));
 }
 
 #[test]
