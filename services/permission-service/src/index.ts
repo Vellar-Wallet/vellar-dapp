@@ -3,6 +3,13 @@ import { portFromEnv, startService } from "@vellar/service-kit";
 import { buildPermissionServer } from "./server";
 
 export { configFromEnv, DEFAULTS, type PermissionServiceRuntimeConfig } from "./config";
+export {
+  computeEffectivePermissionScope,
+  hasEffectiveCapability,
+  type ComputeEffectiveScopeOptions,
+  type EffectivePermissionScope,
+  type GrantMergePolicy,
+} from "./grant-scope-intersection";
 export { OriginPermissionCache } from "./origin-permission-cache";
 export { buildPermissionServer, type PermissionServiceDeps } from "./server";
 export { normalizeOrigin, hasCapability } from "@vellar/provider-sdk";
