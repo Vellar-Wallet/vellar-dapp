@@ -16,6 +16,7 @@ import { useWalletActions, useWalletSession } from "@/lib/wallet-context";
 import { useAgentKeys, useRevokeAgentKey } from "@/lib/agent-keys";
 import { AddPasskeyCard } from "./add-passkey-card";
 import { AgentKeyExpiry, AgentKeysCard } from "./agent-keys-card";
+import { ExportDataCard } from "./export-data";
 import { ProvenanceCard } from "./provenance-card";
 import { SignersCard } from "./signers-card";
 import { WalletUpgradeCard } from "./wallet-upgrade-card";
@@ -66,6 +67,9 @@ export default function Settings() {
         {session && <AgentKeysCard session={session} />}
         {session && <ProvenanceCard session={session} />}
         {session && <WalletUpgradeCard session={session} />}
+        {session && (
+          <ExportDataCard accountId={session.accountId} network={session.network} />
+        )}
         {session && <ExtensionPairingCard session={session} />}
 
         <section className="lpa-panel">

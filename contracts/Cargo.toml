@@ -7,7 +7,8 @@
 #
 # Members are added as their owning phase lands (contracts/README.md):
 #   policy-templates/*  — Phase 5 (configurable policy contracts)
-#   smart-account/*     — reserved (we use passkey-kit's deployed wallet wasm)
+#   smart-account/*     — minimal policy-signer account used for workspace tests
+#                         (production accounts are passkey-kit's deployed wasm)
 [workspace]
 resolver = "2"
 members = [
@@ -16,6 +17,7 @@ members = [
     "policy-templates/verified-recipient",
     "attestation-registry",
     "threshold-attestor",
+    "smart-account",
 ]
 
 [workspace.package]
