@@ -1,5 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { calculateBackoffDelay, BACKOFF_CONFIG } from "./backoff";
+import {
+  calculateBackoffDelay,
+  evaluateBackoffWithCeiling,
+  createRetryBudget,
+  BACKOFF_CONFIG,
+} from "./backoff";
 
 describe("calculateBackoffDelay — exponential backoff with full jitter", () => {
   describe("backoff calculation", () => {
@@ -224,5 +229,339 @@ describe("theoretical retry window", () => {
     // Check that they don't bunch up at start
     const delaysOver500ms = delays.filter((d) => d > 500).length;
     expect(delaysOver500ms).toBeGreaterThan(0);
+  });
+});
+
+describe("evaluateBackoffWithCeiling — cumulative elapsed retry time ceiling (#688)", () => {
+  it("returns retry outcome with delay and remaining budget when within ceiling", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const outcome = evaluateBackoffWithCeiling({
+        attempt: 0,
+        elapsedMs: 0,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 10_000,
+      });
+
+      expect(outcome).toEqual({
+        status: "retry",
+        delayMs: 500,
+        projectedElapsedMs: 500,
+        remainingBudgetMs: 9_500,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("uses BACKOFF_CONFIG defaults when optional limits are omitted", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const outcome = evaluateBackoffWithCeiling({
+        attempt: 0,
+        elapsedMs: 0,
+      });
+
+      expect(outcome).toEqual({
+        status: "retry",
+        delayMs: 500,
+        projectedElapsedMs: 500,
+        remainingBudgetMs: BACKOFF_CONFIG.MAX_RETRY_WINDOW_MS - 500,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("returns timeout_exhausted when elapsedMs already equals or exceeds ceiling", () => {
+    const atCeiling = evaluateBackoffWithCeiling({
+      attempt: 0,
+      elapsedMs: 10_000,
+      baseDelayMs: 1_000,
+      maxDelayMs: 30_000,
+      maxTotalElapsedMs: 10_000,
+    });
+    expect(atCeiling).toEqual({
+      status: "timeout_exhausted",
+      elapsedMs: 10_000,
+      maxTotalElapsedMs: 10_000,
+    });
+
+    const pastCeiling = evaluateBackoffWithCeiling({
+      attempt: 0,
+      elapsedMs: 15_000,
+      baseDelayMs: 1_000,
+      maxDelayMs: 30_000,
+      maxTotalElapsedMs: 10_000,
+    });
+    expect(pastCeiling).toEqual({
+      status: "timeout_exhausted",
+      elapsedMs: 15_000,
+      maxTotalElapsedMs: 10_000,
+    });
+  });
+
+  it("returns timeout_exhausted when adding the next delay would exceed ceiling", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      // attempt 2 => cap 4000, random 0.5 => delayMs = 2000 (well under 30s per-attempt cap)
+      // elapsedMs 8500 + 2000 = 10500 > 10000 ceiling
+      const outcome = evaluateBackoffWithCeiling({
+        attempt: 2,
+        elapsedMs: 8_500,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 10_000,
+      });
+
+      expect(outcome).toEqual({
+        status: "timeout_exhausted",
+        elapsedMs: 8_500,
+        maxTotalElapsedMs: 10_000,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("allows a retry whose projectedElapsedMs lands exactly on the ceiling, then exhausts next", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      // attempt 1 => cap 2000, delayMs = 1000; 9000 + 1000 === 10000
+      const exactFit = evaluateBackoffWithCeiling({
+        attempt: 1,
+        elapsedMs: 9_000,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 10_000,
+      });
+      expect(exactFit).toEqual({
+        status: "retry",
+        delayMs: 1_000,
+        projectedElapsedMs: 10_000,
+        remainingBudgetMs: 0,
+      });
+
+      const next = evaluateBackoffWithCeiling({
+        attempt: 2,
+        elapsedMs: 10_000,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 10_000,
+      });
+      expect(next).toEqual({
+        status: "timeout_exhausted",
+        elapsedMs: 10_000,
+        maxTotalElapsedMs: 10_000,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("exhausts a job whose individual delays are all well within maxDelayMs but cumulative time exceeds ceiling", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const perAttemptCapMs = 30_000;
+      const totalCeilingMs = 5_000;
+      let elapsedMs = 0;
+      const grantedDelays: number[] = [];
+      let terminalOutcome;
+
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const outcome = evaluateBackoffWithCeiling({
+          attempt,
+          elapsedMs,
+          baseDelayMs: 1_000,
+          maxDelayMs: perAttemptCapMs,
+          maxTotalElapsedMs: totalCeilingMs,
+        });
+
+        if (outcome.status === "timeout_exhausted") {
+          terminalOutcome = outcome;
+          break;
+        }
+
+        // Every individual delay is well below the 30s per-attempt cap.
+        expect(outcome.delayMs).toBeLessThan(perAttemptCapMs / 5);
+        grantedDelays.push(outcome.delayMs);
+        elapsedMs = outcome.projectedElapsedMs;
+      }
+
+      // Attempts 0, 1, 2 give 500 + 1000 + 2000 = 3500ms; attempt 3 (4000ms) would reach 7500ms > 5000ms.
+      expect(grantedDelays).toEqual([500, 1_000, 2_000]);
+      expect(terminalOutcome).toEqual({
+        status: "timeout_exhausted",
+        elapsedMs: 3_500,
+        maxTotalElapsedMs: totalCeilingMs,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("handles invalid and boundary inputs safely", () => {
+    expect(
+      evaluateBackoffWithCeiling({
+        attempt: 0,
+        elapsedMs: 0,
+        maxTotalElapsedMs: 0,
+      }),
+    ).toEqual({
+      status: "timeout_exhausted",
+      elapsedMs: 0,
+      maxTotalElapsedMs: 0,
+    });
+
+    expect(
+      evaluateBackoffWithCeiling({
+        attempt: 0,
+        elapsedMs: 0,
+        maxTotalElapsedMs: -100,
+      }),
+    ).toEqual({
+      status: "timeout_exhausted",
+      elapsedMs: 0,
+      maxTotalElapsedMs: -100,
+    });
+
+    expect(
+      evaluateBackoffWithCeiling({
+        attempt: 0,
+        elapsedMs: Number.NaN,
+        maxTotalElapsedMs: 10_000,
+      }),
+    ).toEqual({
+      status: "timeout_exhausted",
+      elapsedMs: Infinity,
+      maxTotalElapsedMs: 10_000,
+    });
+
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      // Negative elapsedMs (e.g. clock skew) is clamped to 0.
+      const skewed = evaluateBackoffWithCeiling({
+        attempt: 0,
+        elapsedMs: -500,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 10_000,
+      });
+      expect(skewed).toEqual({
+        status: "retry",
+        delayMs: 500,
+        projectedElapsedMs: 500,
+        remainingBudgetMs: 9_500,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("createRetryBudget — stateful per-job cumulative retry tracking (#688)", () => {
+  it("accumulates delays across attempts and transitions to terminal timeout_exhausted", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const budget = createRetryBudget({
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 5_000,
+      });
+
+      expect(budget.attempts).toBe(0);
+      expect(budget.elapsedMs).toBe(0);
+      expect(budget.exhausted).toBe(false);
+
+      const r0 = budget.next();
+      expect(r0).toEqual({
+        status: "retry",
+        delayMs: 500,
+        projectedElapsedMs: 500,
+        remainingBudgetMs: 4_500,
+      });
+
+      const r1 = budget.next();
+      expect(r1).toEqual({
+        status: "retry",
+        delayMs: 1_000,
+        projectedElapsedMs: 1_500,
+        remainingBudgetMs: 3_500,
+      });
+
+      const r2 = budget.next();
+      expect(r2).toEqual({
+        status: "retry",
+        delayMs: 2_000,
+        projectedElapsedMs: 3_500,
+        remainingBudgetMs: 1_500,
+      });
+
+      expect(budget.attempts).toBe(3);
+      expect(budget.elapsedMs).toBe(3_500);
+      expect(budget.exhausted).toBe(false);
+
+      // Next delay would be 4000ms (still << 30s per-attempt cap), but 3500 + 4000 > 5000 ceiling.
+      const r3 = budget.next();
+      expect(r3).toEqual({
+        status: "timeout_exhausted",
+        elapsedMs: 3_500,
+        maxTotalElapsedMs: 5_000,
+      });
+      expect(budget.exhausted).toBe(true);
+      expect(budget.attempts).toBe(3);
+
+      // Sticky terminal state: even if random() would yield 0ms, budget stays exhausted.
+      spy.mockReturnValue(0);
+      expect(budget.next()).toEqual({
+        status: "timeout_exhausted",
+        elapsedMs: 3_500,
+        maxTotalElapsedMs: 5_000,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("accounts for attempt execution durations alongside backoff waits", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const budget = createRetryBudget({
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 4_000,
+      });
+
+      // Attempt 0 took 1500ms + 500ms backoff = 2000ms cumulative.
+      const r0 = budget.next(1_500);
+      expect(r0).toEqual({
+        status: "retry",
+        delayMs: 500,
+        projectedElapsedMs: 2_000,
+        remainingBudgetMs: 2_000,
+      });
+
+      // Attempt 1 took 1500ms => 3500ms elapsed; backoff 1000ms => 4500ms > 4000ms ceiling.
+      const r1 = budget.next(1_500);
+      expect(r1).toEqual({
+        status: "timeout_exhausted",
+        elapsedMs: 3_500,
+        maxTotalElapsedMs: 4_000,
+      });
+      expect(budget.exhausted).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("starts exhausted when maxTotalElapsedMs is zero or negative", () => {
+    const budget = createRetryBudget({ maxTotalElapsedMs: 0 });
+    expect(budget.exhausted).toBe(true);
+    expect(budget.next()).toEqual({
+      status: "timeout_exhausted",
+      elapsedMs: 0,
+      maxTotalElapsedMs: 0,
+    });
   });
 });

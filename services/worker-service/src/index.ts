@@ -214,6 +214,7 @@ const loop = startWorkerLoop({
   resolver,
   concurrencyLimit: config.concurrencyLimit,
   idleDelayMs: config.pollIdleMs,
+  maxTotalElapsedMs: config.maxRetryElapsedMs,
   log,
   metrics,
   attestor,

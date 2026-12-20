@@ -89,6 +89,12 @@ export async function runWorkerTick(deps: WorkerDeps): Promise<number> {
             jobSecret: deps.jobSecret,
             retiredJobSigningKeys: deps.retiredJobSigningKeys,
             retryAttempt,
+            baseDelayMs: deps.baseDelayMs,
+            maxDelayMs: deps.maxDelayMs,
+            maxTotalElapsedMs: deps.maxTotalElapsedMs,
+            elapsedRetryMs: deps.elapsedRetryMs,
+            firstAttemptAtMs: deps.firstAttemptAtMs,
+            nowMs: deps.nowMs,
           });
         },
         { recordId: job.recordId, contractId: job.contractId },
