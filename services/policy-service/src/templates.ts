@@ -557,8 +557,10 @@ export function validateDeployedPolicy(record: {
 }
 
 /** Recursive key-sorted serialization — a replacer array would silently drop
- * nested keys, making the hash blind to policy content. */
-function canonicalize(value: unknown): string {
+ * nested keys, making the hash blind to policy content. Exported for
+ * template-diff, which uses it to compare definitions independent of JSON
+ * object key order. */
+export function canonicalize(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalize).join(",")}]`;
   if (value && typeof value === "object") {
     const entries = Object.keys(value)
