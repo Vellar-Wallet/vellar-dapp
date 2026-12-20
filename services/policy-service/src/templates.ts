@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PolicyDefinition } from "@vellar/types";
 import { publisherIdFor } from "@vellar/service-kit";
+import { validateConstructorArgs } from "./constructor-arg-validation";
 
 // PolicyTemplateRegistry + PolicyValidator (idea.md §6.2; §19 D3: policies
 // come from structured templates, never freeform). Each template declares how
@@ -618,6 +619,13 @@ export function generatePolicy(
       ...enforcement,
       constructorArgs: deriveVerifiedRecipientConstructor(definition),
     };
+  }
+
+  // Reject constructor args that can never fit a Soroban contract data entry
+  // here — before the deploy tx is built and fails on-chain (constructor-
+  // arg-validation.ts).
+  if (enforcement.kind === "policy-contract" && enforcement.constructorArgs) {
+    validateConstructorArgs(enforcement.constructorArgs);
   }
 
   const defWithVersion: PolicyDefinition = {

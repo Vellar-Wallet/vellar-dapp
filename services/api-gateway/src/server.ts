@@ -14,6 +14,7 @@ import {
 } from "@vellar/service-kit";
 import { registerErrorEnvelope, sendError } from "./error-envelope";
 import { registerVersionedProxyRoute } from "./register-proxy-route";
+import { resolveTenant } from "./tenant-resolution";
 import { TokenBucketLimiter } from "./token-bucket";
 
 // Gateway (technical-doc.md §6.3, §8; idea.md §12): the single public entry
@@ -186,20 +187,20 @@ export function buildServer(options: GatewayOptions = {}): FastifyInstance {
       }
     }
 
-    // Per-tenant token bucket rate limit (#259)
+    // Per-tenant token bucket rate limit (#259). Tenant identity comes from
+    // two channels — the x-tenant-id header and the x-session-id credential —
+    // and they must AGREE: a disagreement is a tenant-confusion vector and is
+    // rejected outright (tenant-resolution.ts) rather than silently preferring
+    // one source over the other.
     const tenantHeader = request.headers["x-tenant-id"];
     const sessionHeader = request.headers["x-session-id"];
     const tenantId = typeof tenantHeader === "string" ? tenantHeader : undefined;
     const sessionId = typeof sessionHeader === "string" ? sessionHeader : undefined;
-    if (tenantId && sessionId && tenantId !== sessionId) {
-      return sendError(
-        reply,
-        400,
-        "conflicting_tenant_identity",
-        "x-tenant-id and x-session-id must identify the same tenant when both are provided.",
-      );
+    const resolution = resolveTenant({ headerTenantId: tenantId, tokenTenantId: sessionId });
+    if (!resolution.ok) {
+      return sendError(reply, 400, resolution.code, resolution.message);
     }
-    const resolvedTenantId = tenantId ?? sessionId;
+    const resolvedTenantId = resolution.tenantId;
     if (resolvedTenantId && request.url !== "/health") {
       const result = tenantLimiter.tryConsume(resolvedTenantId);
       if (!result.allowed) {
