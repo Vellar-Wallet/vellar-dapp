@@ -428,3 +428,69 @@ describe("POST /lifecycle/plan — trustline pagination link 404 (#832)", () => 
     expect(res.json().error).not.toBe("account_not_found");
   });
 });
+
+describe("POST /lifecycle/review", () => {
+  it("re-fetches current balance when it changed between planning and final review", async () => {
+    const plannedAccount = account({
+      balances: [{ assetType: "native", balance: "100.0" }],
+    });
+    const updatedAccount = account({
+      balances: [{ assetType: "native", balance: "82.5" }],
+    });
+    const getAccount = vi
+      .fn()
+      .mockResolvedValueOnce(plannedAccount)
+      .mockResolvedValueOnce(updatedAccount);
+    app = buildServer({
+      reader: { getAccount },
+      x402FacilitatorClient: fakeFacilitatorClient(),
+    });
+
+    const planRes = await app.inject({
+      method: "POST",
+      url: "/lifecycle/plan",
+      payload: { accountId: G1, destination: G2 },
+    });
+    expect(planRes.statusCode).toBe(200);
+
+    const reviewRes = await app.inject({
+      method: "POST",
+      url: "/lifecycle/review",
+      payload: {
+        accountId: G1,
+        destination: G2,
+        plannedBalances: plannedAccount.balances,
+      },
+    });
+    expect(reviewRes.statusCode).toBe(200);
+    const body = reviewRes.json();
+    expect(getAccount).toHaveBeenCalledTimes(2);
+    expect(body.snapshot.currentBalances).toEqual([{ assetType: "native", balance: "82.5" }]);
+    expect(body.snapshot.balanceChanged).toBe(true);
+    expect(body.snapshot.balanceChanges).toHaveLength(1);
+    expect(body.snapshot.balanceChanges[0].plannedBalance).toBe("100.0");
+    expect(body.snapshot.balanceChanges[0].currentBalance).toBe("82.5");
+  });
+
+  it("returns 404 when the account no longer exists at review time", async () => {
+    const server = build(undefined);
+    const res = await server.inject({
+      method: "POST",
+      url: "/lifecycle/review",
+      payload: { accountId: G1, destination: G2 },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "account_not_found" });
+  });
+
+  it("returns 400 for invalid account pair", async () => {
+    const server = build(account());
+    const res = await server.inject({
+      method: "POST",
+      url: "/lifecycle/review",
+      payload: { accountId: G1, destination: G1 },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: "invalid_destination" });
+  });
+});
