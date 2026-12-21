@@ -19,9 +19,7 @@ describe("resolveCsrfSecret (#744)", () => {
   });
 
   it("throws when NODE_ENV is unset and CSRF_SECRET is empty", () => {
-    expect(() => resolveCsrfSecret(undefined, { CSRF_SECRET: "" })).toThrow(
-      MissingCsrfSecretError,
-    );
+    expect(() => resolveCsrfSecret(undefined, { CSRF_SECRET: "" })).toThrow(MissingCsrfSecretError);
   });
 
   it("uses a random, non-static secret only under NODE_ENV=test", () => {

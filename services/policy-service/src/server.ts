@@ -122,8 +122,10 @@ export function createMemoryPolicyRepository(): PolicyRepository {
     async listPage(filter) {
       let filtered = [...records.values()];
       if (filter.status) filtered = filtered.filter((r) => r.status === filter.status);
-      if (filter.createdAfter) filtered = filtered.filter((r) => r.createdAt >= filter.createdAfter!);
-      if (filter.createdBefore) filtered = filtered.filter((r) => r.createdAt <= filter.createdBefore!);
+      if (filter.createdAfter)
+        filtered = filtered.filter((r) => r.createdAt >= filter.createdAfter!);
+      if (filter.createdBefore)
+        filtered = filtered.filter((r) => r.createdAt <= filter.createdBefore!);
 
       // Newest first: (createdAt, id) descending — id is the tiebreaker for a
       // shared createdAt, same reasoning as wallet-service's activity log
@@ -212,10 +214,7 @@ export class MissingCsrfSecretError extends Error {
  * There is no static fallback. Only under NODE_ENV=test is a random
  * per-process secret generated, so it is never reachable from a real boot.
  */
-export function resolveCsrfSecret(
-  injected?: string,
-  env: NodeJS.ProcessEnv = process.env,
-): string {
+export function resolveCsrfSecret(injected?: string, env: NodeJS.ProcessEnv = process.env): string {
   const secret = injected || env.CSRF_SECRET;
   if (secret) return secret;
   if (env.NODE_ENV === "test") return randomBytes(32).toString("hex");
@@ -323,7 +322,9 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
   app.post("/policies/batch", async (request, reply) => {
     const body = request.body as { templates?: Array<{ definition?: unknown; network?: string }> };
     if (!body || !Array.isArray(body.templates) || body.templates.length === 0) {
-      return reply.code(400).send({ error: "invalid_body", message: "Expected a non-empty templates array" });
+      return reply
+        .code(400)
+        .send({ error: "invalid_body", message: "Expected a non-empty templates array" });
     }
 
     if (body.templates.length > MAX_BATCH_SIZE) {
@@ -369,7 +370,7 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
             error: err instanceof Error ? err.message : "generation_failed",
           };
         }
-      })
+      }),
     );
 
     const hasFailures = results.some((r) => !r.success);
@@ -380,7 +381,6 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
       results,
     });
   });
-
 
   // Dry-run the instance deploy (build + simulate, no submit) so the UI can
   // confirm the deploy will succeed and show the resource cost before the user
@@ -558,7 +558,9 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
     }
 
     const INVALID = Symbol("invalid_date");
-    const parseDateParam = (name: "created_after" | "created_before"): string | undefined | typeof INVALID => {
+    const parseDateParam = (
+      name: "created_after" | "created_before",
+    ): string | undefined | typeof INVALID => {
       const raw = query[name];
       if (raw === undefined) return undefined;
       const parsed = new Date(raw);
@@ -568,7 +570,9 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
 
     const createdAfter = parseDateParam("created_after");
     if (createdAfter === INVALID) {
-      return reply.code(400).send({ error: "invalid_created_after", message: "created_after must be a valid date" });
+      return reply
+        .code(400)
+        .send({ error: "invalid_created_after", message: "created_after must be a valid date" });
     }
     const createdBefore = parseDateParam("created_before");
     if (createdBefore === INVALID) {
@@ -587,7 +591,9 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
     if (query.limit !== undefined) {
       const parsedLimit = Number(query.limit);
       if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
-        return reply.code(400).send({ error: "invalid_limit", message: "limit must be a positive integer" });
+        return reply
+          .code(400)
+          .send({ error: "invalid_limit", message: "limit must be a positive integer" });
       }
       limit = Math.min(parsedLimit, POLICY_LIST_MAX_LIMIT);
     }
@@ -602,7 +608,9 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
         after: query.cursor,
       });
     } catch {
-      return reply.code(400).send({ error: "invalid_cursor", message: "cursor is not a valid pagination cursor" });
+      return reply
+        .code(400)
+        .send({ error: "invalid_cursor", message: "cursor is not a valid pagination cursor" });
     }
     return reply.send({
       policies: page.policies,
