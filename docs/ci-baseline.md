@@ -81,7 +81,8 @@ Outside the scope of #427/#429; recorded so they are not lost.
   registration throws `MissingAdminUserResolverError` without it. It is wired
   through `buildServer` only when `dlqStore` and `jobStore` are both supplied,
   and `index.ts` supplies neither today.
-- policy-service signs CSRF tokens with a hard-coded fallback secret when
-  `CSRF_SECRET` is unset; production should refuse to boot without one.
+- ~~policy-service signs CSRF tokens with a hard-coded fallback secret when
+  `CSRF_SECRET` is unset.~~ Fixed (#744): the fallback is removed and
+  `buildServer` throws `MissingCsrfSecretError` outside `NODE_ENV=test`.
 - lifecycle-service has an audit-log module but its server takes no audit
   dependency (tests were passing one that was silently ignored).

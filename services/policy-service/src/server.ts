@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import Fastify, {
   type FastifyInstance,
   type FastifyRequest,
@@ -197,6 +197,31 @@ export interface PolicyServiceDeps {
   getAdminUser?: (request: FastifyRequest) => string | undefined;
 }
 
+export class MissingCsrfSecretError extends Error {
+  constructor() {
+    super(
+      "CSRF_SECRET is not set and no csrfSecret was injected; refusing to boot " +
+        "policy-service without a CSRF signing secret",
+    );
+    this.name = "MissingCsrfSecretError";
+  }
+}
+
+/**
+ * Resolves the CSRF signing secret: injected dependency, then CSRF_SECRET.
+ * There is no static fallback. Only under NODE_ENV=test is a random
+ * per-process secret generated, so it is never reachable from a real boot.
+ */
+export function resolveCsrfSecret(
+  injected?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const secret = injected || env.CSRF_SECRET;
+  if (secret) return secret;
+  if (env.NODE_ENV === "test") return randomBytes(32).toString("hex");
+  throw new MissingCsrfSecretError();
+}
+
 export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
   const policies = deps.policies ?? createMemoryPolicyRepository();
   const now = deps.now ?? (() => new Date());
@@ -204,8 +229,7 @@ export function buildServer(deps: PolicyServiceDeps = {}): FastifyInstance {
   const verifyAttach = deps.verifyAttach;
   const network = deps.network ?? "testnet";
   const networkPassphrase = deps.networkPassphrase ?? "Test SDF Network ; September 2015";
-  const csrfSecret =
-    deps.csrfSecret ?? process.env.CSRF_SECRET ?? "vellar-policy-admin-csrf-default-secret";
+  const csrfSecret = resolveCsrfSecret(deps.csrfSecret);
 
   const deploymentDeps: DeploymentDeps = {
     policies,
