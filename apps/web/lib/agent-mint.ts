@@ -40,8 +40,8 @@ export type MintStage =
 export interface MintConfig {
   /** SEP-41 token contract (C…) the budget is denominated in. */
   token: string;
-  /** Human label for the token (display only). */
-  tokenSymbol: string;
+  /** Human label for the token (display only); omit or leave blank if unresolved. */
+  tokenSymbol?: string;
   /** Display decimals for the token; used only to format the confirmation copy. */
   tokenDecimals?: number;
   /** Budget in the token's base units, as the policy contract stores it. */
@@ -57,8 +57,10 @@ export interface MintConfig {
  * addAgentKey — so the copy can never describe a different budget than the
  * one being signed. */
 export interface MintSummary {
-  /** Human-readable asset name (symbol), never the bare contract id alone. */
+  /** Human-readable asset name (symbol), or the raw contract id labeled as unresolved. */
   tokenLabel: string;
+  /** Whether a human-readable asset name was resolved; false when falling back to the raw contract id. */
+  tokenResolved: boolean;
   /** Contract id, shown as a secondary identifier. */
   tokenId: string;
   /** Budget in the token's display units, with the symbol. */
@@ -78,13 +80,23 @@ function windowLabel(windowSeconds: number): string {
   return `per ${windowSeconds}s`;
 }
 
+function resolveTokenLabel(config: MintConfig): { label: string; resolved: boolean } {
+  const trimmed = config.tokenSymbol?.trim();
+  if (trimmed && trimmed !== config.token) {
+    return { label: trimmed, resolved: true };
+  }
+  return { label: `${config.token} (unresolved)`, resolved: false };
+}
+
 /** The exact confirmation copy for a mint, derived from `config`. */
 export function summarizeMintConfig(config: MintConfig): MintSummary {
   const decimals = config.tokenDecimals ?? 7;
+  const { label: tokenLabel, resolved: tokenResolved } = resolveTokenLabel(config);
   return {
-    tokenLabel: config.tokenSymbol,
+    tokenLabel,
+    tokenResolved,
     tokenId: config.token,
-    budgetLabel: `${formatAmountWithDecimals(BigInt(config.amountBaseUnits), decimals)} ${config.tokenSymbol}`,
+    budgetLabel: `${formatAmountWithDecimals(BigInt(config.amountBaseUnits), decimals)} ${tokenLabel}`,
     budgetBaseUnits: config.amountBaseUnits,
     expiryLabel: config.expiresAtSeconds
       ? new Date(config.expiresAtSeconds * 1000).toLocaleString()

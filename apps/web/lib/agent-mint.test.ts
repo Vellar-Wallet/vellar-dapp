@@ -192,6 +192,92 @@ describe("summarizeMintConfig (#563)", () => {
     expect(summary.budgetBaseUnits).toBe(config.amountBaseUnits);
     expect(summary.tokenId).toBe(config.token);
     expect(summary.tokenLabel).toBe(config.tokenSymbol);
+    expect(summary.tokenResolved).toBe(true);
+  });
+
+  it("trims surrounding whitespace on a resolved token symbol", () => {
+    const summary = summarizeMintConfig({
+      ...config,
+      tokenSymbol: "  USDC  ",
+    });
+    expect(summary.tokenResolved).toBe(true);
+    expect(summary.tokenLabel).toBe("USDC");
+    expect(summary.budgetLabel).toBe("10 USDC");
+  });
+});
+
+describe("summarizeMintConfig with unresolved token metadata (#848)", () => {
+  const customTokenId = "CCUSTOMASSETCONTRACTID0000000000000000000000000000000000";
+
+  it.each([
+    ["omitted (undefined)", undefined],
+    ["empty string", ""],
+    ["whitespace only", "   \t\n  "],
+    ["bare contract id", customTokenId],
+  ] as const)(
+    "falls back to the raw contract id labeled as unresolved when tokenSymbol is %s",
+    (_label, tokenSymbol) => {
+      const summary = summarizeMintConfig({
+        ...config,
+        token: customTokenId,
+        tokenSymbol,
+        amountBaseUnits: "25000000",
+      });
+
+      expect(summary.tokenResolved).toBe(false);
+      expect(summary.tokenId).toBe(customTokenId);
+      expect(summary.tokenLabel).toBe(`${customTokenId} (unresolved)`);
+      expect(summary.budgetLabel).toBe(`2.5 ${customTokenId} (unresolved)`);
+      expect(summary.budgetBaseUnits).toBe("25000000");
+    },
+  );
+
+  it("surfaces the unresolved fallback in awaiting-confirmation and before any passkey prompt in runMint", async () => {
+    const unresolvedConfig: MintConfig = {
+      ...config,
+      token: customTokenId,
+      tokenSymbol: undefined,
+      amountBaseUnits: "50000000",
+    };
+
+    const atConfirm = play([
+      { type: "START", config: unresolvedConfig },
+      { type: "KEY_CREATED", key },
+      { type: "POLICY_DEPLOYED", policyContractId: "CPOLICY" },
+    ]);
+    expect(atConfirm).toMatchObject({
+      step: "awaiting-confirmation",
+      summary: {
+        tokenResolved: false,
+        tokenId: customTokenId,
+        tokenLabel: `${customTokenId} (unresolved)`,
+        budgetLabel: `5 ${customTokenId} (unresolved)`,
+      },
+    });
+
+    const { e, order } = effects();
+    const events: MintEvent[] = [];
+    await runMint(unresolvedConfig, {
+      effects: e,
+      wallet: "CWALLET",
+      dispatch: (ev) => events.push(ev),
+    });
+
+    expect(order.indexOf("confirmDetails")).toBeLessThan(order.indexOf("attach"));
+    expect(e.confirmDetails).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokenResolved: false,
+        tokenId: customTokenId,
+        tokenLabel: `${customTokenId} (unresolved)`,
+        budgetLabel: `5 ${customTokenId} (unresolved)`,
+      }),
+    );
+    expect(e.addAgentKey).toHaveBeenCalledWith(
+      expect.objectContaining({
+        token: customTokenId,
+      }),
+    );
+    expect(events.reduce(mintReducer, initialMintState).step).toBe("success");
   });
 });
 
@@ -280,7 +366,10 @@ describe("runMint", () => {
 
     // The summary in the awaiting-confirmation state is the same copy.
     const atConfirm = events
-      .slice(0, events.findIndex((ev) => ev.type === "DETAILS_CONFIRMED"))
+      .slice(
+        0,
+        events.findIndex((ev) => ev.type === "DETAILS_CONFIRMED"),
+      )
       .reduce(mintReducer, initialMintState);
     expect(atConfirm).toMatchObject({
       step: "awaiting-confirmation",
