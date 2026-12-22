@@ -215,6 +215,55 @@ describe("POST /verification/submit", () => {
     const { record } = res.json();
     expect((await records.find(record.id))?.status).toBe("submitted");
   });
+
+  it("flags git-rev-pinned dependencies in a submitted Cargo.toml as verification caveats", async () => {
+    const { app, records } = build();
+    const cargoToml = `
+[package]
+name = "sample-contract"
+version = "0.1.0"
+
+[dependencies]
+soroban-sdk = "21.0.0"
+pinned-crate = { git = "https://github.com/example/pinned-crate", rev = "deadbeef1234" }
+`;
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/verification/submit",
+      payload: { ...validRepoSubmission, cargoToml },
+    });
+
+    expect(res.statusCode).toBe(201);
+    const { record } = res.json();
+    expect(record.status).toBe("submitted");
+    expect(record.dependencyCaveats).toHaveLength(1);
+    expect(record.dependencyCaveats[0]).toMatchObject({
+      code: "git_rev_pinned",
+      dependency: "pinned-crate",
+      gitUrl: "https://github.com/example/pinned-crate",
+      rev: "deadbeef1234",
+    });
+
+    const stored = await records.find(record.id);
+    expect(stored?.dependencyCaveats).toHaveLength(1);
+  });
+
+  it("rejects a submission with a malformed Cargo.toml manifest (400)", async () => {
+    const { app, jobs } = build();
+    const res = await app.inject({
+      method: "POST",
+      url: "/verification/submit",
+      payload: {
+        ...validRepoSubmission,
+        cargoToml: '[dependencies\nsoroban-sdk = "21.0.0"',
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("invalid_cargo_manifest");
+    expect(jobs).toHaveLength(0);
+  });
 });
 
 describe("POST /verification/submit — queue controls (M7)", () => {
