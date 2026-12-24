@@ -9,6 +9,7 @@ import {
   registerTracing,
 } from "@vellar/service-kit";
 import { buildCleanupSteps, buildMergeStep } from "./builder";
+import { generateFinalReviewSnapshot } from "./final-review-snapshot";
 import type { AccountReader } from "./horizon";
 import { buildCleanupPlan, isClassicAccountId } from "./planner";
 import { initializeAuditLog, type AuditLog } from "./audit";
@@ -29,6 +30,19 @@ const inspectBodySchema = z.object({
 const planBodySchema = z.object({
   accountId: z.string().min(1),
   destination: z.string().min(1),
+});
+
+const reviewBodySchema = planBodySchema.extend({
+  plannedBalances: z
+    .array(
+      z.object({
+        assetType: z.string().min(1),
+        assetCode: z.string().optional(),
+        assetIssuer: z.string().optional(),
+        balance: z.string(),
+      }),
+    )
+    .optional(),
 });
 
 import type { CachedAccountReader } from "./account-cache";
@@ -192,6 +206,24 @@ export function buildServer(deps: LifecycleServiceDeps): FastifyInstance {
       return reply.code(400).send({ error: plan.error, message: plan.message, plan });
     }
     return reply.send({ plan });
+  });
+
+  app.post("/lifecycle/review", async (request, reply) => {
+    const parsed = reviewBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "invalid_body", details: parsed.error.issues });
+    }
+    const { accountId, destination, plannedBalances } = parsed.data;
+    const invalid = validatePair(accountId, destination);
+    if (invalid) return reply.code(400).send({ error: invalid });
+
+    const snapshot = await generateFinalReviewSnapshot(deps.reader, {
+      accountId,
+      destination,
+      plannedBalances,
+    });
+    if (!snapshot) return reply.code(404).send({ error: "account_not_found" });
+    return reply.send({ snapshot });
   });
 
   const passphrase = deps.networkPassphrase ?? TESTNET_PASSPHRASE;
