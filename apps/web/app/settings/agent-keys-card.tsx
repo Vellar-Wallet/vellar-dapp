@@ -349,12 +349,20 @@ export function AgentKeysCard({ session }: { session: WalletSession }) {
               className="lpa-well m-0! flex flex-col gap-2 text-xs"
               data-testid="mint-confirm-summary"
             >
-              <p className="m-0! font-bold">
-                Confirm the exact budget and expiry before signing
-              </p>
+              <p className="m-0! font-bold">Confirm the exact budget and expiry before signing</p>
               <dl className="m-0! flex flex-col gap-1">
-                <Row label="Asset" value={`${pendingSummary.tokenLabel} (${pendingSummary.tokenId})`} />
-                <Row label="Budget" value={`${pendingSummary.budgetLabel} ${pendingSummary.windowLabel}`} />
+                <Row
+                  label="Asset"
+                  value={
+                    pendingSummary.tokenResolved
+                      ? `${pendingSummary.tokenLabel} (${pendingSummary.tokenId})`
+                      : pendingSummary.tokenLabel
+                  }
+                />
+                <Row
+                  label="Budget"
+                  value={`${pendingSummary.budgetLabel} ${pendingSummary.windowLabel}`}
+                />
                 <Row label="Expires" value={pendingSummary.expiryLabel} />
               </dl>
               <p className="m-0! text-xs text-[var(--lp-ink-soft)]">
