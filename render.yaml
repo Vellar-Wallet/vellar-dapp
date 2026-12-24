@@ -18,7 +18,7 @@
 # DATABASE_URL as a secret instead.
 #
 # Secrets NOT in this file (set them in the Render dashboard, marked sync:false):
-#   RELAYER_API_KEY, SPONSOR_SECRET_KEY, SPONSOR_PUBLIC_KEY
+#   RELAYER_API_KEY, SPONSOR_SECRET_KEY, SPONSOR_PUBLIC_KEY, CSRF_SECRET
 #   ⚠ VERIFY THESE ARE MAINNET CREDENTIALS after this cutover. Flipping
 #   RELAYER_BASE_URL/network config here does NOT change what's already set
 #   in the Render dashboard — a leftover testnet API key or sponsor secret
@@ -95,6 +95,11 @@ services:
       # or if the secret signs as a different account. Confirm it is a mainnet
       # account first: tsx scripts/verify-signing-keys.ts --network mainnet --sponsor G...
       - key: SPONSOR_PUBLIC_KEY
+        sync: false
+      # policy-service signs admin CSRF tokens with this; it refuses to boot
+      # outside NODE_ENV=test when unset. Use a long random value (rotate it:
+      # the former in-source fallback was public).
+      - key: CSRF_SECRET
         sync: false
 
 databases:
