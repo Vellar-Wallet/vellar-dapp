@@ -8,6 +8,7 @@ import { ExactStellarScheme } from "@x402/stellar/exact/server";
 import { HTTPFacilitatorClient, type FacilitatorClient } from "@x402/core/server";
 import type { SupportedResponse } from "@x402/core/types";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
+import { checkCargoManifest, type DependencyCaveat } from "./dependency-manifest-check";
 
 // Verification API (idea.md §11, technical-doc.md §5.5/§7.6): a developer submits
 // a contract's source (repo+commit or upload) and build metadata; the service
@@ -42,6 +43,9 @@ export interface VerificationRecordInternal extends VerificationRecord {
   /** PUBLIC sanitized one-line status returned to submitters — a short reason
    * with no raw build output. Populated by the worker (verify.ts statusDetail). */
   statusDetail?: string;
+  /** PUBLIC reproducibility caveats detected from the submitted Cargo.toml
+   * (e.g., dependencies pinned to a git revision instead of crates.io). */
+  dependencyCaveats?: DependencyCaveat[];
 }
 
 /** Opaque pagination cursor for VerificationRepository.listPage (issue
@@ -219,6 +223,7 @@ const submitBodySchema = z
     toolchainVersion: z.string().min(1),
     buildFlags: z.array(z.string()).optional(),
     lockfileHash: z.string().min(1).optional(),
+    cargoToml: z.string().min(1).optional(),
   })
   // A repo submission needs a repoUrl + commit to be reproducible; an upload
   // needs the archive reference. Enforce the pairing so we never queue a job
@@ -368,6 +373,20 @@ export function buildServer(deps: VerificationServiceDeps = {}): FastifyInstance
     }
     const input = parsed.data;
 
+    let dependencyCaveats: DependencyCaveat[] | undefined;
+    if (input.cargoToml !== undefined) {
+      const manifestCheck = checkCargoManifest(input.cargoToml);
+      if (!manifestCheck.valid) {
+        return reply.code(400).send({
+          error: "invalid_cargo_manifest",
+          message: manifestCheck.error,
+        });
+      }
+      if (manifestCheck.caveats.length > 0) {
+        dependencyCaveats = manifestCheck.caveats;
+      }
+    }
+
     // Fast check: if another submission for this contract is in flight right now (e.g.
     // same event-loop tick), reject or return the in-flight job's status.
     const inFlight = inFlightContracts.get(input.contractId);
@@ -448,6 +467,7 @@ export function buildServer(deps: VerificationServiceDeps = {}): FastifyInstance
         toolchainVersion: input.toolchainVersion,
         buildFlags: input.buildFlags,
         lockfileHash: input.lockfileHash,
+        ...(dependencyCaveats ? { dependencyCaveats } : {}),
         traceId: request.traceContext?.traceId,
         traceParentSpanId: request.traceContext?.spanId,
         status: "submitted",
@@ -665,7 +685,7 @@ export function buildServer(deps: VerificationServiceDeps = {}): FastifyInstance
 // test request can no longer reach this function through the HTTP layer.
 export function toPublic(
   record: VerificationRecordInternal,
-): VerificationRecord & { statusDetail?: string } {
+): VerificationRecord & { statusDetail?: string; dependencyCaveats?: DependencyCaveat[] } {
   // Strip the internal fields AND the private `log` (H3/FIX 6): only the
   // sanitized statusDetail is safe to return unauthenticated.
   const {
