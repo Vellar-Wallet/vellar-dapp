@@ -38,8 +38,31 @@ describe("classifyContractTrust", () => {
       classifyContractTrust({ contractId: "C1", status: "failed", recordId: "r1" }, false),
     ).toBe("failed");
     expect(
+      classifyContractTrust({ contractId: "C1", status: "dead_letter", recordId: "r1" }, false),
+    ).toBe("dead_letter");
+    expect(
       classifyContractTrust({ contractId: "C1", status: "building", recordId: "r1" }, false),
     ).toBe("building");
+  });
+
+  it("in-flight backfill statuses ('submitted', 'building') stay pending even without a recordId (#854)", () => {
+    expect(
+      classifyContractTrust({ contractId: "C1", status: "submitted", recordId: "r1" }, false),
+    ).toBe("submitted");
+    expect(classifyContractTrust({ contractId: "C1", status: "submitted" }, false)).toBe(
+      "submitted",
+    );
+    expect(classifyContractTrust({ contractId: "C1", status: "building" }, false)).toBe("building");
+  });
+
+  it("maps missing or unrecognized status payloads to 'error', never silently 'unverified' (#854)", () => {
+    expect(classifyContractTrust({} as VerificationStatusResult, false)).toBe("error");
+    expect(
+      classifyContractTrust(
+        { contractId: "C1", status: "backfilling" as VerificationStatusResult["status"] },
+        false,
+      ),
+    ).toBe("error");
   });
 });
 
@@ -72,5 +95,26 @@ describe("lookupContractTrust", () => {
   it("keeps the no-record distinction on a clean lookup", async () => {
     const client = clientReturning({ contractId: "C1", status: "unverified" });
     await expect(lookupContractTrust("C1", client)).resolves.toBe("no_record");
+  });
+
+  it("preserves in-flight backfill statuses ('submitted', 'building') on lookup (#854)", async () => {
+    const submitted = clientReturning({
+      contractId: "C1",
+      status: "submitted",
+      recordId: "r-backfill",
+    });
+    await expect(lookupContractTrust("C1", submitted)).resolves.toBe("submitted");
+
+    const building = clientReturning({
+      contractId: "C1",
+      status: "building",
+      recordId: "r-backfill",
+    });
+    await expect(lookupContractTrust("C1", building)).resolves.toBe("building");
+  });
+
+  it("maps a malformed status payload to 'error' rather than 'unverified' (#854)", async () => {
+    const client = clientReturning({} as VerificationStatusResult);
+    await expect(lookupContractTrust("C1", client)).resolves.toBe("error");
   });
 });

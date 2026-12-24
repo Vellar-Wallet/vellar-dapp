@@ -1,4 +1,8 @@
-import { createVerificationClient, type VerificationStatusResult } from "@vellar/verification-sdk";
+import {
+  createVerificationClient,
+  type VerificationStatus,
+  type VerificationStatusResult,
+} from "@vellar/verification-sdk";
 import type { TrustBadgeStatus } from "@vellar/ui";
 
 // Extension binding for the verification API. The gateway URL is a build-time
@@ -36,12 +40,22 @@ export function verificationClient() {
  * can treat them differently without re-deriving this from the raw API
  * payload at every call site.
  */
+const KNOWN_VERIFICATION_STATUSES: ReadonlySet<string> = new Set<VerificationStatus>([
+  "unverified",
+  "submitted",
+  "building",
+  "verified",
+  "failed",
+  "dead_letter",
+]);
+
 export function classifyContractTrust(
   result: VerificationStatusResult | undefined,
   lookupFailed: boolean,
 ): TrustBadgeStatus {
   if (lookupFailed) return "error";
   if (!result) return "loading";
+  if (!KNOWN_VERIFICATION_STATUSES.has(result.status)) return "error";
   if (result.status === "unverified" && result.recordId === undefined) return "no_record";
   return result.status;
 }
