@@ -3,7 +3,7 @@ import { hashArtifact, hashesMatch, normalizeHash } from "./artifact";
 import { BuildExecutorError, type BuildExecutor, type BuildInput } from "./executor";
 import { ArtifactResolveError, type ContractArtifactResolver } from "./resolver";
 import { isTransientFailure, type ErrorClassification } from "./error-classification";
-import { calculateBackoffDelay, BACKOFF_CONFIG } from "./backoff";
+import { evaluateBackoffWithCeiling, BACKOFF_CONFIG } from "./backoff";
 import { compareWasm } from "./wasm-compare";
 import { isFirstPartyContract } from "./first-party";
 import type { RetiredJobSigningKey } from "./job-signature";
@@ -49,6 +49,11 @@ export interface VerificationOutcome {
   retryDelayMs?: number;
   /** Number of retries this job has already attempted. */
   retryAttempt?: number;
+  /** Distinct exhaustion reason when a transient failure cannot be retried
+   * because the job's cumulative retry ceiling was exceeded (issue #688). */
+  retryExhaustedReason?: "timeout_exhausted";
+  /** Cumulative elapsed retry time in ms when this outcome was produced (issue #688). */
+  elapsedRetryMs?: number;
 }
 
 /** Fixed, public guidance for build failures a submitter can act on. Static
@@ -71,6 +76,16 @@ export interface RunVerificationDeps {
   baseDelayMs?: number;
   /** Maximum delay cap in ms for exponential backoff. Defaults to BACKOFF_CONFIG.MAX_DELAY_MS. */
   maxDelayMs?: number;
+  /** Ceiling on total cumulative elapsed retry time in ms across all attempts for one job (issue #688).
+   * Defaults to BACKOFF_CONFIG.MAX_RETRY_WINDOW_MS. */
+  maxTotalElapsedMs?: number;
+  /** Cumulative elapsed retry time already spent by this job in ms (issue #688).
+   * When omitted, derived from `nowMs - firstAttemptAtMs` if `firstAttemptAtMs` is set, else 0. */
+  elapsedRetryMs?: number;
+  /** Epoch timestamp (ms) when this job's retry window began (issue #688). */
+  firstAttemptAtMs?: number;
+  /** Injectable current epoch timestamp (ms) for deterministic ceiling checks (issue #688). */
+  nowMs?: number;
   /** Shared secret for job payload cryptographic signature verification (Phase 7). */
   jobSecret?: string;
   /** Previous signing keys and their individual grace-period deadlines. */
@@ -95,6 +110,49 @@ export async function runVerification(
   const retryAttempt = deps.retryAttempt ?? 0;
   const baseDelayMs = deps.baseDelayMs ?? BACKOFF_CONFIG.BASE_DELAY_MS;
   const maxDelayMs = deps.maxDelayMs ?? BACKOFF_CONFIG.MAX_DELAY_MS;
+  const maxTotalElapsedMs = deps.maxTotalElapsedMs ?? BACKOFF_CONFIG.MAX_RETRY_WINDOW_MS;
+  const currentElapsedRetryMs =
+    deps.elapsedRetryMs !== undefined
+      ? deps.elapsedRetryMs
+      : deps.firstAttemptAtMs !== undefined
+        ? Math.max(0, (deps.nowMs ?? Date.now()) - deps.firstAttemptAtMs)
+        : 0;
+
+  const applyRetryPolicy = (
+    outcome: VerificationOutcome,
+    isTransient: boolean,
+  ): VerificationOutcome => {
+    if (!isTransient) {
+      return outcome;
+    }
+
+    const decision = evaluateBackoffWithCeiling({
+      attempt: retryAttempt,
+      elapsedMs: currentElapsedRetryMs,
+      baseDelayMs,
+      maxDelayMs,
+      maxTotalElapsedMs,
+    });
+
+    if (decision.status === "timeout_exhausted") {
+      return {
+        ...outcome,
+        isRetryable: false,
+        retryDelayMs: undefined,
+        retryExhaustedReason: "timeout_exhausted",
+        elapsedRetryMs: decision.elapsedMs,
+        statusDetail: `${outcome.statusDetail} Retry time ceiling exhausted.`,
+        log: `${outcome.log}\nRetry time ceiling exhausted (${decision.elapsedMs}ms elapsed; ceiling ${decision.maxTotalElapsedMs}ms).`,
+      };
+    }
+
+    return {
+      ...outcome,
+      isRetryable: true,
+      retryDelayMs: decision.delayMs,
+      elapsedRetryMs: currentElapsedRetryMs,
+    };
+  };
 
   // 0. Verify job payload cryptographic signature (Phase 7 / Issue #421)
   if (deps.jobSecret) {
@@ -139,12 +197,7 @@ export async function runVerification(
         retryAttempt,
       };
 
-      // If transient, provide backoff delay for next retry
-      if (isTransient) {
-        outcome.retryDelayMs = calculateBackoffDelay(retryAttempt, baseDelayMs, maxDelayMs);
-      }
-
-      return outcome;
+      return applyRetryPolicy(outcome, isTransient);
     }
     throw err;
   }
@@ -170,12 +223,7 @@ export async function runVerification(
         retryAttempt,
       };
 
-      // If transient, provide backoff delay for next retry
-      if (isTransient) {
-        outcome.retryDelayMs = calculateBackoffDelay(retryAttempt, baseDelayMs, maxDelayMs);
-      }
-
-      return outcome;
+      return applyRetryPolicy(outcome, isTransient);
     }
     throw err;
   }
@@ -244,10 +292,7 @@ export async function runVerification(
         isRetryable: isTransient,
         retryAttempt,
       };
-      if (isTransient) {
-        outcome.retryDelayMs = calculateBackoffDelay(retryAttempt, baseDelayMs, maxDelayMs);
-      }
-      return outcome;
+      return applyRetryPolicy(outcome, isTransient);
     }
     throw err;
   }

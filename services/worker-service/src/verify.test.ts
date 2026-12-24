@@ -669,4 +669,186 @@ describe("Verification with Retry Backoff (Issue #295)", () => {
       },
     );
   });
+
+  // Issue #688: ceiling on total cumulative elapsed retry time across all attempts
+  describe("cumulative elapsed retry time ceiling (#688)", () => {
+    it("allows retries while cumulative elapsed time stays within maxTotalElapsedMs", async () => {
+      const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+      try {
+        const resolver = {
+          resolveDeployedHash: vi
+            .fn()
+            .mockRejectedValue(new ArtifactResolveError("transient rpc error", "rpc_error")),
+        };
+
+        const outcome = await runVerification(repoJob, {
+          executor: stubBuildExecutor(),
+          resolver,
+          retryAttempt: 1,
+          baseDelayMs: 1_000,
+          maxDelayMs: 30_000,
+          maxTotalElapsedMs: 10_000,
+          elapsedRetryMs: 2_000,
+        });
+
+        expect(outcome.status).toBe("failed");
+        expect(outcome.isRetryable).toBe(true);
+        expect(outcome.retryDelayMs).toBe(1_000);
+        expect(outcome.retryExhaustedReason).toBeUndefined();
+        expect(outcome.elapsedRetryMs).toBe(2_000);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("surfaces timeout_exhausted when individual delays are well within maxDelayMs but cumulative time exceeds ceiling", async () => {
+      const spy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+      try {
+        const resolver = {
+          resolveDeployedHash: vi
+            .fn()
+            .mockRejectedValue(new ArtifactResolveError("transient rpc error", "rpc_error")),
+        };
+
+        const perAttemptCapMs = 30_000;
+        const totalCeilingMs = 5_000;
+        let elapsedRetryMs = 0;
+        const retryDelays: number[] = [];
+        let finalOutcome;
+
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const outcome = await runVerification(repoJob, {
+            executor: stubBuildExecutor(),
+            resolver,
+            retryAttempt: attempt,
+            baseDelayMs: 1_000,
+            maxDelayMs: perAttemptCapMs,
+            maxTotalElapsedMs: totalCeilingMs,
+            elapsedRetryMs,
+          });
+
+          if (!outcome.isRetryable) {
+            finalOutcome = outcome;
+            break;
+          }
+
+          expect(outcome.retryDelayMs).toBeDefined();
+          expect(outcome.retryDelayMs!).toBeLessThan(perAttemptCapMs / 5);
+          retryDelays.push(outcome.retryDelayMs!);
+          elapsedRetryMs += outcome.retryDelayMs!;
+        }
+
+        expect(retryDelays).toEqual([500, 1_000, 2_000]);
+        expect(finalOutcome).toBeDefined();
+        expect(finalOutcome!.status).toBe("failed");
+        expect(finalOutcome!.isRetryable).toBe(false);
+        expect(finalOutcome!.retryDelayMs).toBeUndefined();
+        expect(finalOutcome!.retryExhaustedReason).toBe("timeout_exhausted");
+        expect(finalOutcome!.elapsedRetryMs).toBe(3_500);
+        expect(finalOutcome!.statusDetail).toContain("Retry time ceiling exhausted.");
+        expect(finalOutcome!.log).toContain("Retry time ceiling exhausted");
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("surfaces timeout_exhausted on transient build failure when ceiling is exceeded", async () => {
+      const executor: BuildExecutor = {
+        build: vi
+          .fn()
+          .mockRejectedValue(
+            new BuildExecutorError("temporary docker failure", "build_failed", "stderr"),
+          ),
+      };
+      const resolver = {
+        resolveDeployedHash: vi.fn().mockResolvedValue("11".repeat(32)),
+      };
+
+      const outcome = await runVerification(repoJob, {
+        executor,
+        resolver,
+        retryAttempt: 2,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 10_000,
+        elapsedRetryMs: 10_000,
+      });
+
+      expect(outcome.status).toBe("failed");
+      expect(outcome.isRetryable).toBe(false);
+      expect(outcome.retryDelayMs).toBeUndefined();
+      expect(outcome.retryExhaustedReason).toBe("timeout_exhausted");
+      expect(outcome.elapsedRetryMs).toBe(10_000);
+      expect(outcome.statusDetail).toContain("Retry time ceiling exhausted.");
+    });
+
+    it("surfaces timeout_exhausted on transient fetchDeployedWasm failure when ceiling is exceeded", async () => {
+      const executor = stubBuildExecutor();
+      const resolver = {
+        resolveDeployedHash: vi.fn().mockResolvedValue("ff".repeat(32)),
+        fetchDeployedWasm: vi
+          .fn()
+          .mockRejectedValue(new ArtifactResolveError("rpc unavailable", "rpc_error")),
+      };
+
+      const outcome = await runVerification(repoJob, {
+        executor,
+        resolver,
+        retryAttempt: 1,
+        baseDelayMs: 1_000,
+        maxDelayMs: 30_000,
+        maxTotalElapsedMs: 5_000,
+        elapsedRetryMs: 6_000,
+      });
+
+      expect(outcome.status).toBe("failed");
+      expect(outcome.isRetryable).toBe(false);
+      expect(outcome.retryDelayMs).toBeUndefined();
+      expect(outcome.retryExhaustedReason).toBe("timeout_exhausted");
+      expect(outcome.elapsedRetryMs).toBe(6_000);
+    });
+
+    it("derives elapsed retry time from firstAttemptAtMs and nowMs", async () => {
+      const resolver = {
+        resolveDeployedHash: vi
+          .fn()
+          .mockRejectedValue(new ArtifactResolveError("transient rpc error", "rpc_error")),
+      };
+
+      const outcome = await runVerification(repoJob, {
+        executor: stubBuildExecutor(),
+        resolver,
+        retryAttempt: 1,
+        maxTotalElapsedMs: 10_000,
+        firstAttemptAtMs: 1_000_000,
+        nowMs: 1_012_000,
+      });
+
+      expect(outcome.isRetryable).toBe(false);
+      expect(outcome.retryExhaustedReason).toBe("timeout_exhausted");
+      expect(outcome.elapsedRetryMs).toBe(12_000);
+    });
+
+    it("does not mark permanent failures as timeout_exhausted even past the ceiling", async () => {
+      const resolver = {
+        resolveDeployedHash: vi
+          .fn()
+          .mockRejectedValue(new ArtifactResolveError("contract missing", "not_found")),
+      };
+
+      const outcome = await runVerification(repoJob, {
+        executor: stubBuildExecutor(),
+        resolver,
+        retryAttempt: 3,
+        maxTotalElapsedMs: 5_000,
+        elapsedRetryMs: 20_000,
+      });
+
+      expect(outcome.status).toBe("failed");
+      expect(outcome.isRetryable).toBe(false);
+      expect(outcome.retryDelayMs).toBeUndefined();
+      expect(outcome.retryExhaustedReason).toBeUndefined();
+      expect(outcome.statusDetail).not.toContain("Retry time ceiling exhausted.");
+    });
+  });
 });

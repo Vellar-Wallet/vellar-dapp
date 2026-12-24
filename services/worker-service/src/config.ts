@@ -1,5 +1,11 @@
 import { dockerBuildExecutor, stubBuildExecutor, type BuildExecutor } from "./executor";
-import { resolveNetwork, rpcPoolConfigFromEnv, type Network, type RpcPoolEnv } from "@vellar/service-kit";
+import { BACKOFF_CONFIG } from "./backoff";
+import {
+  resolveNetwork,
+  rpcPoolConfigFromEnv,
+  type Network,
+  type RpcPoolEnv,
+} from "@vellar/service-kit";
 
 export interface WorkerRuntimeConfig {
   /** The explicit, cross-checked network (RA-10). Resolved from STELLAR_NETWORK
@@ -54,6 +60,9 @@ export interface WorkerRuntimeConfig {
   /** Max claim attempts before a stranded job is parked in 'dead_letter'
    * (default 3: a transient crash gets 2 retries, a poisoned job parks). */
   maxBuildAttempts: number;
+  /** Ceiling on total cumulative elapsed retry time in ms for a single job (issue #688).
+   * Default BACKOFF_CONFIG.MAX_RETRY_WINDOW_MS (120s). Env: VERIFY_MAX_RETRY_ELAPSED_MS. */
+  maxRetryElapsedMs: number;
   /** Consumer group concurrency (#354): how many parallel worker loops to run
    * in the verification consumer group. Default 1. */
   workerConcurrency: number;
@@ -121,6 +130,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): WorkerRunti
     reapIntervalMs: env.VERIFY_REAP_INTERVAL_MS ? Number(env.VERIFY_REAP_INTERVAL_MS) : 300_000,
     reapJitterMs: env.VERIFY_REAP_JITTER_MS ? Number(env.VERIFY_REAP_JITTER_MS) : 30_000,
     maxBuildAttempts: env.VERIFY_MAX_ATTEMPTS ? Number(env.VERIFY_MAX_ATTEMPTS) : 3,
+    maxRetryElapsedMs: env.VERIFY_MAX_RETRY_ELAPSED_MS
+      ? Number(env.VERIFY_MAX_RETRY_ELAPSED_MS)
+      : BACKOFF_CONFIG.MAX_RETRY_WINDOW_MS,
     workerConcurrency: env.WORKER_CONCURRENCY ? Number(env.WORKER_CONCURRENCY) : 1,
     concurrencyLimit: env.WORKER_CONCURRENCY
       ? Number(env.WORKER_CONCURRENCY)
