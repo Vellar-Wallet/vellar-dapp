@@ -524,6 +524,135 @@ describe("GET /verification/:contractId/status", () => {
   });
 });
 
+describe("GET /verifications (issue #263)", () => {
+  it("is not x402-gated, unlike GET /verification/:contractId", async () => {
+    const { app } = build();
+    const res = await app.inject({ method: "GET", url: "/verifications" });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["payment-required"]).toBeUndefined();
+  });
+
+  it("returns a status-only shape, never the full paid record", async () => {
+    const records = createMemoryVerificationRepository();
+    app = buildServer({ records, x402FacilitatorClient: fakeFacilitatorClient() });
+    const submit = await app.inject({
+      method: "POST",
+      url: "/verification/submit",
+      payload: validRepoSubmission,
+    });
+    const { record } = submit.json();
+
+    const res = await app.inject({ method: "GET", url: "/verifications" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.contracts).toEqual([
+      {
+        contractId: C1,
+        status: record.status,
+        recordId: record.id,
+        updatedAt: record.updatedAt,
+      },
+    ]);
+    // None of the fields only the paid lookup should disclose (sourceType,
+    // repoUrl, commitHash, toolchainVersion, log, ...) are present.
+    expect(Object.keys(body.contracts[0]).sort()).toEqual(
+      ["contractId", "recordId", "status", "updatedAt"].sort(),
+    );
+  });
+
+  it("paginates with a cursor and reports hasMore/nextCursor", async () => {
+    const records = createMemoryVerificationRepository();
+    const base = { sourceType: "repo" as const, toolchainVersion: "1.0.0", status: "verified" as const };
+    for (let i = 0; i < 3; i++) {
+      await records.insert({
+        id: `r${i}`,
+        contractId: C1,
+        createdAt: `2026-01-0${i + 1}T00:00:00.000Z`,
+        updatedAt: `2026-01-0${i + 1}T00:00:00.000Z`,
+        ...base,
+      });
+    }
+    app = buildServer({ records, x402FacilitatorClient: fakeFacilitatorClient() });
+
+    const page1 = await app.inject({ method: "GET", url: "/verifications?limit=2" });
+    expect(page1.statusCode).toBe(200);
+    const body1 = page1.json();
+    expect(body1.contracts).toHaveLength(2);
+    expect(body1.hasMore).toBe(true);
+    expect(body1.nextCursor).toBeTruthy();
+
+    const page2 = await app.inject({
+      method: "GET",
+      url: `/verifications?limit=2&after=${encodeURIComponent(body1.nextCursor)}`,
+    });
+    expect(page2.statusCode).toBe(200);
+    const body2 = page2.json();
+    expect(body2.contracts).toHaveLength(1);
+    expect(body2.hasMore).toBe(false);
+    expect(body2.nextCursor).toBeNull();
+  });
+
+  it("filters by status", async () => {
+    const records = createMemoryVerificationRepository();
+    const base = { sourceType: "repo" as const, toolchainVersion: "1.0.0" };
+    await records.insert({
+      id: "r1",
+      contractId: C1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      status: "verified",
+      ...base,
+    });
+    await records.insert({
+      id: "r2",
+      contractId: C2,
+      createdAt: "2026-01-02T00:00:00.000Z",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      status: "failed",
+      ...base,
+    });
+    app = buildServer({ records, x402FacilitatorClient: fakeFacilitatorClient() });
+
+    const res = await app.inject({ method: "GET", url: "/verifications?status=verified" });
+    const body = res.json();
+    expect(body.contracts).toHaveLength(1);
+    expect(body.contracts[0].recordId).toBe("r1");
+  });
+
+  it("clamps an over-limit request to the max page size instead of rejecting it", async () => {
+    const records = createMemoryVerificationRepository();
+    const base = { sourceType: "repo" as const, toolchainVersion: "1.0.0", status: "verified" as const };
+    for (let i = 0; i < 5; i++) {
+      await records.insert({
+        id: `r${i}`,
+        contractId: C1,
+        createdAt: `2026-01-0${i + 1}T00:00:00.000Z`,
+        updatedAt: `2026-01-0${i + 1}T00:00:00.000Z`,
+        ...base,
+      });
+    }
+    app = buildServer({ records, x402FacilitatorClient: fakeFacilitatorClient() });
+
+    const res = await app.inject({ method: "GET", url: "/verifications?limit=99999" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().contracts).toHaveLength(5);
+  });
+
+  it("rejects a malformed cursor with 400 rather than an arbitrary page", async () => {
+    const { app } = build();
+    const res = await app.inject({ method: "GET", url: "/verifications?after=not-a-real-cursor" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("invalid_cursor");
+  });
+
+  it("rejects an invalid status filter value with 400", async () => {
+    const { app } = build();
+    const res = await app.inject({ method: "GET", url: "/verifications?status=not-a-real-status" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("invalid_query");
+  });
+});
+
 describe("createMemoryVerificationRepository", () => {
   it("findByContract isolates contracts and sorts newest-first", async () => {
     const repo = createMemoryVerificationRepository();

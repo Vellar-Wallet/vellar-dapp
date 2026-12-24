@@ -135,6 +135,12 @@ export {
   type RetryOptions,
 } from "./retry";
 
+export {
+  IdempotencyStore,
+  type IdempotencyRecord,
+  type IdempotencyLookupResult,
+} from "./idempotency-store";
+
 export interface HealthOptions {
   /** Optional readiness probe. When it returns false (or throws), /health AND
    * /ready respond 503 so the orchestrator stops routing traffic — used to

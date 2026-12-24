@@ -10,6 +10,7 @@ import {
   type SpendBudget,
   type BudgetNetwork,
   registerTracing,
+  IdempotencyStore,
 } from "@vellar/service-kit";
 import {
   createMemoryAuditLog,
@@ -158,6 +159,11 @@ export interface WalletServiceDeps {
    * in-memory guard; index.ts wires the Postgres guard when durable. Applied
    * whenever `networkPassphrase` is set (the same condition as scoping). */
   replayGuard?: ReplayGuard;
+  /** Idempotency-Key store for POST /wallet/submit (issue #260). Defaults to
+   * an in-memory IdempotencyStore (packages/service-kit); a caller that
+   * doesn't send the Idempotency-Key header is unaffected — see server.ts
+   * for why only the success response is cached. */
+  idempotencyStore?: IdempotencyStore;
   passkeyRateLimitMax?: number;
   passkeyRateLimitWindowMs?: number;
   /** In-flight tracker for active submissions (issue #510). */
@@ -207,6 +213,17 @@ export function buildServer(deps: WalletServiceDeps): FastifyInstance {
       memorySubmissionDedup.set(h, res);
     },
   };
+
+  // Client-supplied Idempotency-Key support for POST /wallet/submit (issue
+  // #260), layered on top of (not replacing) the existing envelope-hash
+  // replay dedup above (issue #515): the hash dedup already deduplicates an
+  // identical retried envelope with no header needed, but cannot detect a
+  // caller reusing the same Idempotency-Key with a genuinely DIFFERENT
+  // envelope — that is a client bug the hash dedup has no way to see, since
+  // it only ever looks at content. The idempotency store catches exactly
+  // that case as a 409 conflict, in addition to serving a cached replay for
+  // same-key-same-payload retries.
+  const idempotencyStore = deps.idempotencyStore ?? new IdempotencyStore();
 
   const memoryJobs = new Map<string, WalletJobRecord>();
   const jobStuckThresholdMs = deps.jobStuckThresholdMs ?? 5 * 60 * 1000;
@@ -409,6 +426,32 @@ export function buildServer(deps: WalletServiceDeps): FastifyInstance {
     // return the cached submission result instead of resubmitting or triggering
     // replay rejection.
     const envelopeHash = createHash("sha256").update(signedXdr).digest("hex");
+
+    // Client-supplied Idempotency-Key (issue #260), checked BEFORE the
+    // envelope-hash dedup above: a conflicting reuse of the same key is a
+    // client bug and must be rejected even if the (different) envelope was
+    // never submitted before. Only the success response is ever cached
+    // under a key — a failed attempt (validation, policy rejection, a
+    // downstream 5xx) is intentionally left uncached, so retrying the SAME
+    // Idempotency-Key after a failure tries again rather than replaying the
+    // failure forever.
+    const idempotencyKey = request.headers["idempotency-key"];
+    if (typeof idempotencyKey === "string" && idempotencyKey.length > 0) {
+      const result = idempotencyStore.lookup(idempotencyKey, envelopeHash);
+      if (result.kind === "conflict") {
+        return reply.code(409).send({
+          error: "idempotency_key_conflict",
+          message: "This Idempotency-Key was already used with a different request body.",
+        });
+      }
+      if (result.kind === "hit") {
+        for (const [name, value] of Object.entries(result.record.headers)) {
+          void reply.header(name, value);
+        }
+        return reply.code(result.record.statusCode).send(JSON.parse(result.record.body));
+      }
+    }
+
     const cachedSubmission = await submissionDedup.get(envelopeHash);
     if (cachedSubmission) {
       request.log.info(
@@ -416,6 +459,20 @@ export function buildServer(deps: WalletServiceDeps): FastifyInstance {
         "returning existing submission result for idempotent replay",
       );
       recordOutcome(domainMetrics.walletTxSigned, "wallet-service", "success", network);
+      // This path can be reached by an Idempotency-Key that was never seen by
+      // the lookup above (e.g. the envelope was first submitted under a
+      // different/no key): record it now so a LATER reuse of this same key
+      // with a different envelope is still caught as a conflict.
+      if (typeof idempotencyKey === "string" && idempotencyKey.length > 0) {
+        idempotencyStore.record(idempotencyKey, {
+          payloadHash: envelopeHash,
+          statusCode: 200,
+          headers: {},
+          body: JSON.stringify(cachedSubmission),
+          recordedAt: Date.now(),
+          route: "POST /wallet/submit",
+        });
+      }
       return reply.send(cachedSubmission);
     }
 
@@ -548,6 +605,16 @@ export function buildServer(deps: WalletServiceDeps): FastifyInstance {
           });
         }
         recordOutcome(domainMetrics.walletTxSigned, "wallet-service", "success", network);
+        if (typeof idempotencyKey === "string" && idempotencyKey.length > 0) {
+          idempotencyStore.record(idempotencyKey, {
+            payloadHash: envelopeHash,
+            statusCode: 200,
+            headers: {},
+            body: JSON.stringify({ hash }),
+            recordedAt: Date.now(),
+            route: "POST /wallet/submit",
+          });
+        }
         return reply.send({ hash });
       } catch (err) {
         const sub = err instanceof SubmissionError ? err : undefined;

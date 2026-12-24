@@ -194,6 +194,18 @@ const contractIdSchema = z
   .string()
   .regex(/^C[A-Z2-7]{55}$/, "must be a deployed contract address (C…)");
 
+// Cursor-pagination defaults for GET /verifications (issue #263),
+// matching wallet-service's DEFAULT_TX_HISTORY_LIMIT/MAX_TX_HISTORY_LIMIT
+// convention for the same "default + hard cap, clamp instead of reject" shape.
+const DEFAULT_VERIFICATION_LIST_LIMIT = 20;
+const MAX_VERIFICATION_LIST_LIMIT = 100;
+
+const listContractsQuerySchema = z.object({
+  status: z.enum(["submitted", "building", "verified", "failed"]).optional(),
+  limit: z.coerce.number().int().positive().optional(),
+  after: z.string().min(1).optional(),
+});
+
 const submitBodySchema = z
   .object({
     contractId: contractIdSchema,
@@ -559,6 +571,58 @@ export function buildServer(deps: VerificationServiceDeps = {}): FastifyInstance
       return reply.code(400).send({ error: "invalid_contract_id" });
     }
   });
+  // GET /verifications — cursor-paginated list across all contracts
+  // (issue #263). Deliberately NOT named "/verification/contracts": the
+  // x402 middleware below matches a request path against its declared
+  // route patterns itself (httpServer.requiresPayment in @x402/core),
+  // independent of Fastify's own static-vs-param route precedence, and
+  // ":contractId" in "GET /verification/:contractId" matches ANY single
+  // path segment there — including the literal segment "contracts". A
+  // route at "/verification/contracts" would therefore still get the
+  // $0.05 payment gate applied to it. A distinct top-level path sidesteps
+  // that collision entirely rather than fighting the matcher.
+  //
+  // Also deliberately registered ahead of paymentMiddleware below (though
+  // the different path already makes this redundant) and returns the same
+  // free, status-only shape as GET /verification/:contractId/status
+  // (contractId/status/recordId/updatedAt), never the full record (build
+  // log, source refs, etc.) that GET /verification/:contractId charges
+  // $0.05 for. A free bulk listing of full records would let anyone
+  // enumerate the paid dataset without paying per lookup; a free bulk
+  // listing of just the public status signal does not, since that's
+  // already the same information /status gives away one contract at a
+  // time for free.
+  app.get("/verifications", async (request, reply) => {
+    const parsed = listContractsQuerySchema.safeParse(request.query);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "invalid_query", details: parsed.error.issues });
+    }
+    const limit = Math.min(
+      parsed.data.limit ?? DEFAULT_VERIFICATION_LIST_LIMIT,
+      MAX_VERIFICATION_LIST_LIMIT,
+    );
+
+    let page: VerificationPage;
+    try {
+      page = await records.listPage({ status: parsed.data.status, limit, after: parsed.data.after });
+    } catch {
+      return reply
+        .code(400)
+        .send({ error: "invalid_cursor", message: "cursor is not a valid pagination cursor" });
+    }
+
+    return reply.send({
+      contracts: page.records.map((r) => ({
+        contractId: r.contractId,
+        status: r.status,
+        recordId: r.id,
+        updatedAt: r.updatedAt,
+      })),
+      hasMore: page.hasMore,
+      nextCursor: page.nextCursor ?? null,
+    });
+  });
+
   paymentMiddleware(app, x402Routes, x402Server); // Vellar x402: gate the route below
   app.get("/verification/:contractId", async (request, reply) => {
     const parsed = contractIdSchema.safeParse(

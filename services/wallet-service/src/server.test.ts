@@ -1816,6 +1816,127 @@ describe("POST /wallet/submit idempotency via signed XDR hash (#515)", () => {
   });
 });
 
+describe("POST /wallet/submit Idempotency-Key header (#260)", () => {
+  it("replays the cached response for the same key and same body without resubmitting", async () => {
+    const submitter = { submit: vi.fn().mockResolvedValue({ hash: "txhash-idem-1" }) };
+    const server = buildServer({ submitter });
+    const payload = { signedXdr: "envelope-idem-key-1", network: "testnet" };
+
+    const first = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-1" },
+      payload,
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ hash: "txhash-idem-1" });
+    expect(submitter.submit).toHaveBeenCalledTimes(1);
+
+    const second = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-1" },
+      payload,
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toEqual({ hash: "txhash-idem-1" });
+    expect(submitter.submit).toHaveBeenCalledTimes(1); // not called again
+  });
+
+  it("rejects reuse of the same key with a different body as a 409 conflict", async () => {
+    const submitter = { submit: vi.fn().mockResolvedValue({ hash: "txhash-idem-2" }) };
+    const server = buildServer({ submitter });
+
+    const first = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-2" },
+      payload: { signedXdr: "envelope-idem-key-2a", network: "testnet" },
+    });
+    expect(first.statusCode).toBe(200);
+
+    const second = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-2" },
+      payload: { signedXdr: "envelope-idem-key-2b", network: "testnet" },
+    });
+    expect(second.statusCode).toBe(409);
+    expect(second.json().error).toBe("idempotency_key_conflict");
+    expect(submitter.submit).toHaveBeenCalledTimes(1); // the conflicting body was never submitted
+  });
+
+  it("does not require the header: an omitted Idempotency-Key behaves exactly as before", async () => {
+    const submitter = { submit: vi.fn().mockResolvedValue({ hash: "txhash-idem-3" }) };
+    const server = buildServer({ submitter });
+
+    const res = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      payload: { signedXdr: "envelope-idem-no-key", network: "testnet" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ hash: "txhash-idem-3" });
+  });
+
+  it("a key reused after a FAILED attempt is not stuck replaying the failure", async () => {
+    const submitter = {
+      submit: vi
+        .fn()
+        .mockRejectedValueOnce(new SubmissionError("relayer down", "relayer_error"))
+        .mockResolvedValueOnce({ hash: "txhash-idem-4" }),
+    };
+    const server = buildServer({ submitter });
+    const payload = { signedXdr: "envelope-idem-key-4", network: "testnet" };
+
+    const first = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-4" },
+      payload,
+    });
+    expect(first.statusCode).toBe(502);
+
+    const second = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-4" },
+      payload,
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toEqual({ hash: "txhash-idem-4" });
+    expect(submitter.submit).toHaveBeenCalledTimes(2); // retried, not served a cached failure
+  });
+
+  it("the same key also catches a conflict against an envelope first seen with no key at all", async () => {
+    const submitter = { submit: vi.fn().mockResolvedValue({ hash: "txhash-idem-5" }) };
+    const server = buildServer({ submitter });
+
+    const noKey = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      payload: { signedXdr: "envelope-idem-key-5a", network: "testnet" },
+    });
+    expect(noKey.statusCode).toBe(200);
+
+    const withKeyDifferentBody = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-5" },
+      payload: { signedXdr: "envelope-idem-key-5b", network: "testnet" },
+    });
+    expect(withKeyDifferentBody.statusCode).toBe(200); // different envelope, first use of key-5: fine
+
+    const conflict = await server.inject({
+      method: "POST",
+      url: "/wallet/submit",
+      headers: { "idempotency-key": "key-5" },
+      payload: { signedXdr: "envelope-idem-key-5c", network: "testnet" },
+    });
+    expect(conflict.statusCode).toBe(409);
+  });
+});
+
 describe("POST /wallet/jobs and job status lookup (#516)", () => {
   it("enqueues a job with queued status and exposes it via GET /wallet/jobs/:recordId", async () => {
     const server = build(workingSubmitter());
