@@ -11,6 +11,21 @@ export {
   type GrantMergePolicy,
 } from "./grant-scope-intersection";
 export { OriginPermissionCache } from "./origin-permission-cache";
+export {
+  InMemoryTokenCache,
+  RevocationCascadeManager,
+  RevocationError,
+  type CreateGrantInput,
+  type DerivedSessionToken,
+  type IssueSessionTokenOptions,
+  type PermissionGrantRecord,
+  type RevocationCascadeOptions,
+  type RevocationCascadeResult,
+  type RevocationErrorCode,
+  type TokenCache,
+  type TokenInvalidReason,
+  type TokenValidationResult,
+} from "./revocation-cascade";
 export { buildPermissionServer, type PermissionServiceDeps } from "./server";
 export { normalizeOrigin, hasCapability } from "@vellar/provider-sdk";
 
